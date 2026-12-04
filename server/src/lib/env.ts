@@ -1,0 +1,95 @@
+import dotenv from 'dotenv';
+import path from 'node:path';
+import { z } from 'zod';
+
+dotenv.config({ path: path.resolve(process.cwd(), '../.env') });
+dotenv.config();
+
+const envSchema = z.object({
+  NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
+  API_PORT: z.coerce.number().default(Number(process.env.PORT) || 4000),
+  WORKER_HEALTH_PORT: z.coerce.number().default(4001),
+  CLIENT_URL: z.string().default('http://localhost:5173'),
+  LOG_LEVEL: z.string().default('info'),
+  AUTH_REQUIRED: z
+    .string()
+    .optional()
+    .transform((v) => v === 'true'),
+  JWT_SECRET: z.string().default(''),
+  RATE_LIMIT_WINDOW_MS: z.coerce.number().default(60000),
+  RATE_LIMIT_MAX_REQUESTS: z.coerce.number().default(300),
+  DATABASE_URL: z.string().default(
+    'postgresql://postgres:postgres@localhost:5432/lead_qualification?schema=public&connection_limit=20&pool_timeout=10',
+  ),
+  REDIS_URL: z.string().default('redis://localhost:6379'),
+  STORAGE_BUCKET: z.string().default('lead-qualification'),
+  STORAGE_REGION: z.string().default('us-east-1'),
+  STORAGE_ENDPOINT: z.string().optional(),
+  STORAGE_FORCE_PATH_STYLE: z
+    .string()
+    .optional()
+    .transform((v) => v === 'true'),
+  STORAGE_ACCESS_KEY_ID: z.string().default('minioadmin'),
+  STORAGE_SECRET_ACCESS_KEY: z.string().default('minioadmin'),
+  LLM_API_KEY: z.string().default(''),
+  LLM_MODEL: z.string().default('gpt-4o-mini'),
+  LLM_BASE_URL: z.string().default('https://api.openai.com/v1'),
+  LLM_PROVIDER: z.enum(['openai', 'multi', 'mock']).default('mock'),
+  LLM_PROVIDER_ORDER: z.string().default('groq,gemini,nvidia,cloudflare'),
+  LLM_PROVIDER_COOLDOWN_MS: z.coerce.number().int().min(1000).default(60000),
+  LLM_GROQ_API_KEY: z.string().default(''),
+  LLM_GROQ_BASE_URL: z.string().default(''),
+  LLM_GROQ_MODEL: z.string().default(''),
+  LLM_GEMINI_API_KEY: z.string().default(''),
+  LLM_GEMINI_BASE_URL: z.string().default('https://generativelanguage.googleapis.com/v1beta/openai'),
+  LLM_GEMINI_MODEL: z.string().default('gemini-3.1-flash-lite'),
+  LLM_NVIDIA_API_KEY: z.string().default(''),
+  LLM_NVIDIA_BASE_URL: z.string().default('https://integrate.api.nvidia.com/v1'),
+  LLM_NVIDIA_MODEL: z.string().default('meta/llama-3.1-70b-instruct'),
+  LLM_CLOUDFLARE_API_KEY: z.string().default(''),
+  LLM_CLOUDFLARE_BASE_URL: z.string().default(''),
+  LLM_CLOUDFLARE_MODEL: z.string().default('@cf/qwen/qwen3.8-27b'),
+  WORKER_CONCURRENCY_LLM: z.coerce.number().int().min(1).default(5),
+  LLM_RATE_LIMIT_MAX: z.coerce.number().int().min(1).default(30),
+  LLM_RATE_LIMIT_DURATION_MS: z.coerce.number().int().min(1).default(60000),
+  BATCH_SIZE_IMPORT: z.coerce.number().int().min(1).default(500),
+  BATCH_SIZE_LLM: z.coerce.number().int().min(1).default(15),
+  BATCH_SIZE_POST_PROCESS: z.coerce.number().int().min(1).default(250),
+});
+
+export const env = envSchema.parse(process.env);
+
+if (env.AUTH_REQUIRED && env.JWT_SECRET.length < 32 && env.NODE_ENV !== 'test') {
+  throw new Error('JWT_SECRET must contain at least 32 characters when AUTH_REQUIRED=true');
+}
+
+if (env.NODE_ENV === 'production') {
+  const errors: string[] = [];
+  if (!env.AUTH_REQUIRED) errors.push('AUTH_REQUIRED must be true');
+  if (env.JWT_SECRET.length < 32) errors.push('JWT_SECRET must contain at least 32 characters');
+  const hasPoolKey = Boolean(
+    env.LLM_GROQ_API_KEY ||
+    (env.LLM_BASE_URL.toLowerCase().includes('groq.com') && env.LLM_API_KEY) ||
+    env.LLM_GEMINI_API_KEY ||
+    env.LLM_NVIDIA_API_KEY ||
+    env.LLM_CLOUDFLARE_API_KEY,
+  );
+  if (
+    env.LLM_PROVIDER === 'mock' ||
+    (env.LLM_PROVIDER === 'openai' && !env.LLM_API_KEY) ||
+    (env.LLM_PROVIDER === 'multi' && !hasPoolKey)
+  ) {
+    errors.push('Configure a live LLM provider or provider pool for production');
+  }
+  if (env.STORAGE_ACCESS_KEY_ID === 'minioadmin' || env.STORAGE_SECRET_ACCESS_KEY === 'minioadmin') {
+    errors.push('Replace default MinIO credentials in production');
+  }
+  if (/localhost|127\.0\.0\.1/.test(new URL(env.DATABASE_URL).hostname)) {
+    errors.push('DATABASE_URL must point to a production database');
+  }
+  if (/localhost|127\.0\.0\.1/.test(new URL(env.REDIS_URL).hostname)) {
+    errors.push('REDIS_URL must point to a production Redis service');
+  }
+  if (errors.length) throw new Error(`Unsafe production configuration: ${errors.join('; ')}`);
+}
+

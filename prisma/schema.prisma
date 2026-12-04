@@ -1,0 +1,283 @@
+generator client {
+  provider = "prisma-client-js"
+  output   = "../server/node_modules/.prisma/client"
+  previewFeatures = ["postgresqlExtensions"]
+}
+
+datasource db {
+  provider   = "postgresql"
+  url        = env("DATABASE_URL")
+  extensions = [pg_trgm]
+}
+
+enum CampaignStatus {
+  DRAFT
+  UPLOADING
+  PREPROCESSING
+  AWAITING_PROMPT_REVIEW
+  COMPANY_FIT
+  TITLE_FIT
+  POST_PROCESSING
+  COMPLETED
+  PAUSED
+  FAILED
+  CANCELLED
+}
+
+enum LeadProcessingStatus {
+  IMPORTED
+  PREPROCESSED
+  DROPPED
+  COMPANY_FIT_PASSED
+  COMPANY_FIT_REJECTED
+  TITLE_FIT_PASSED
+  TITLE_FIT_REJECTED
+  QUALIFIED
+}
+
+enum DropReason {
+  BLANK_EMAIL
+  INVALID_EMAIL
+  DUPLICATE_EMAIL
+  CSV_PARSE_ERROR
+  PERSONAL_EMAIL
+  DOMAIN_MISMATCH
+  COMPANY_NO_FIT
+  TITLE_NO_FIT
+}
+
+enum FitDecision {
+  fit
+  no_fit
+}
+
+enum JobStage {
+  IMPORT
+  GENERATE_PROMPTS
+  COMPANY_FIT
+  TITLE_FIT
+  POST_PROCESSING
+  EXPORT
+}
+
+enum JobStatus {
+  PENDING
+  RUNNING
+  COMPLETED
+  PAUSED
+  FAILED
+  CANCELLED
+}
+
+enum ExportStatus {
+  queued
+  generating
+  ready
+  failed
+}
+
+model User {
+  id             String     @id @default(cuid())
+  email          String     @unique
+  passwordHash   String
+  name           String?
+  role           String     @default("admin")
+  organizationId String
+  tokenVersion   Int        @default(0)
+  createdAt      DateTime   @default(now())
+  updatedAt      DateTime   @updatedAt
+
+  campaigns      Campaign[]
+  authSessions   AuthSession[]
+  passwordResetTokens PasswordResetToken[]
+
+  @@index([organizationId])
+}
+
+model AuthSession {
+  id          String   @id @default(cuid())
+  userId      String
+  tokenHash   String   @unique
+  refreshHash String   @unique
+  expiresAt   DateTime
+  revokedAt   DateTime?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([expiresAt])
+  @@index([revokedAt])
+}
+
+model PasswordResetToken {
+  id        String   @id @default(cuid())
+  userId    String
+  tokenHash String   @unique
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([expiresAt])
+}
+
+model Campaign {
+  id                        String         @id @default(cuid())
+  organizationId            String         @default("org_default")
+  userId                    String?
+  name                      String
+  status                    CampaignStatus @default(DRAFT)
+  csvFileUrl                String?
+  icpFileUrl                String?
+  extractedIcpText          String?        @db.Text
+  companyFitPrompt          String?        @db.Text
+  titleFitPrompt            String?        @db.Text
+  promptVersion             Int            @default(0)
+  totalImported             Int            @default(0)
+  blankEmailCount           Int            @default(0)
+  malformedEmailCount       Int            @default(0)
+  duplicateEmailCount       Int            @default(0)
+  csvParseErrorCount        Int            @default(0)
+  remainingAfterPreprocessing Int          @default(0)
+  companyFitCount           Int            @default(0)
+  companyNoFitCount         Int            @default(0)
+  titleFitCount             Int            @default(0)
+  titleNoFitCount           Int            @default(0)
+  personalEmailDropCount    Int            @default(0)
+  domainMismatchDropCount   Int            @default(0)
+  finalQualifiedCount       Int            @default(0)
+  currentStage              JobStage?
+  currentBatch              Int            @default(0)
+  totalBatches              Int            @default(0)
+  lastFailedStage           JobStage?
+  errorMessage              String?        @db.Text
+  createdAt                 DateTime       @default(now())
+  updatedAt                 DateTime       @updatedAt
+  startedAt                 DateTime?
+  completedAt               DateTime?
+
+  user             User?             @relation(fields: [userId], references: [id], onDelete: SetNull)
+  leads            Lead[]
+  jobs             CampaignJob[]
+  processingEvents ProcessingEvent[]
+  exports          Export[]
+
+  @@index([status])
+  @@index([createdAt(sort: Desc)])
+  @@index([organizationId, status])
+  @@index([organizationId, createdAt(sort: Desc)])
+}
+
+model Lead {
+  id                    String               @id @default(cuid())
+  campaignId            String
+  sourceRowNumber       Int
+  rawData               Json
+  firstName             String?
+  lastName              String?
+  normalizedName        String?
+  email                 String?
+  normalizedEmail       String?
+  emailDomain           String?
+  companyName           String?
+  normalizedCompanyName String?
+  companyDomain         String?
+  jobTitle              String?
+  companyDescription    String?              @db.Text
+  industry              String?
+  employeeCount         String?
+  location              String?
+  processingStatus      LeadProcessingStatus @default(IMPORTED)
+  dropReason            DropReason?
+  companyFitDecision    FitDecision?
+  companyFitReason      String?              @db.Text
+  titleFitDecision      FitDecision?
+  titleFitReason        String?              @db.Text
+  isQualified           Boolean              @default(false)
+  createdAt             DateTime             @default(now())
+  updatedAt             DateTime             @updatedAt
+
+  campaign         Campaign          @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  processingEvents ProcessingEvent[]
+
+  @@index([campaignId, normalizedEmail])
+  @@index([campaignId, processingStatus])
+  @@index([campaignId, companyFitDecision])
+  @@index([campaignId, titleFitDecision])
+  @@index([campaignId, isQualified])
+  @@index([campaignId, id])
+  @@index([campaignId, processingStatus, id])
+  @@index([campaignId, processingStatus, companyFitDecision, id])
+  @@index([campaignId, processingStatus, titleFitDecision, id])
+  @@index([campaignId, isQualified, id])
+  @@index([campaignId, createdAt, id])
+  @@index([campaignId, updatedAt, id])
+  @@index([campaignId, normalizedName, id])
+  @@index([campaignId, normalizedCompanyName, id])
+  @@index([normalizedName(ops: raw("gin_trgm_ops"))], type: Gin, map: "Lead_normalizedName_trgm_idx")
+  @@index([firstName(ops: raw("gin_trgm_ops"))], type: Gin, map: "Lead_firstName_trgm_idx")
+  @@index([lastName(ops: raw("gin_trgm_ops"))], type: Gin, map: "Lead_lastName_trgm_idx")
+  @@index([normalizedEmail(ops: raw("gin_trgm_ops"))], type: Gin, map: "Lead_normalizedEmail_trgm_idx")
+  @@index([companyName(ops: raw("gin_trgm_ops"))], type: Gin, map: "Lead_companyName_trgm_idx")
+  @@index([normalizedCompanyName(ops: raw("gin_trgm_ops"))], type: Gin, map: "Lead_normalizedCompanyName_trgm_idx")
+  @@index([jobTitle(ops: raw("gin_trgm_ops"))], type: Gin, map: "Lead_jobTitle_trgm_idx")
+  @@unique([campaignId, sourceRowNumber])
+}
+
+model CampaignJob {
+  id           String    @id @default(cuid())
+  campaignId   String
+  batchNumber  Int
+  stage        JobStage
+  status       JobStatus @default(PENDING)
+  attemptCount Int       @default(0)
+  cursor       String?
+  startedAt    DateTime?
+  completedAt  DateTime?
+  errorMessage String?   @db.Text
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  campaign Campaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+
+  @@unique([campaignId, stage, batchNumber])
+  @@index([campaignId, stage, batchNumber])
+  @@index([campaignId, status])
+}
+
+model ProcessingEvent {
+  id         String   @id @default(cuid())
+  campaignId String
+  leadId     String?
+  stage      JobStage
+  eventType  String
+  message    String   @db.Text
+  metadata   Json?
+  createdAt  DateTime @default(now())
+
+  campaign Campaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  lead     Lead?    @relation(fields: [leadId], references: [id], onDelete: SetNull)
+
+  @@index([campaignId, createdAt(sort: Desc)])
+}
+
+model Export {
+  id        String       @id @default(cuid())
+  campaignId String
+  status    ExportStatus @default(queued)
+  fileUrl   String?
+  fileKey   String?
+  rowCount  Int          @default(0)
+  expiresAt DateTime?
+  errorMessage String?   @db.Text
+  createdAt DateTime     @default(now())
+  updatedAt DateTime     @updatedAt
+
+  campaign Campaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+
+  @@index([campaignId, createdAt(sort: Desc)])
+}

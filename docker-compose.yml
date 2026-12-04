@@ -1,0 +1,163 @@
+services:
+  # Local database for running the API and web app directly on the host.
+  postgres:
+    image: postgres:16-alpine
+    profiles: ["local"]
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: lead_qualification
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d lead_qualification"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  # Loopback-only Redis for host-run local API and worker processes.
+  redis-local:
+    image: redis:7-alpine
+    profiles: ["local"]
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes", "--appendfsync", "everysec", "--maxmemory-policy", "noeviction"]
+    ports:
+      - "127.0.0.1:6380:6379"
+    volumes:
+      - redis_local_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # Production database stays private to the Compose network.
+  postgres-prod:
+    image: postgres:16-alpine
+    profiles: ["app"]
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      POSTGRES_DB: ${POSTGRES_DB:-lead_qualification}
+    volumes:
+      - postgres_prod_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+  # Private persistent Redis for the containerized app profile.
+  redis-app:
+    image: redis:7-alpine
+    profiles: ["app"]
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes", "--appendfsync", "everysec", "--maxmemory-policy", "noeviction"]
+    volumes:
+      - redis_app_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
+
+  migrate:
+    image: leadqual-migrations:latest
+    profiles: ["app"]
+    build:
+      context: .
+      dockerfile: server/Dockerfile
+      target: builder
+    restart: "no"
+    env_file: .env
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: ${APP_DATABASE_URL:-postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres-prod:5432/${POSTGRES_DB:-lead_qualification}?schema=public&connection_limit=20&pool_timeout=10}
+    command: ["npx", "prisma", "migrate", "deploy", "--schema=../prisma/schema.prisma"]
+    depends_on:
+      postgres-prod:
+        condition: service_healthy
+
+  api:
+    image: leadqual-server:latest
+    profiles: ["app"]
+    build:
+      context: .
+      dockerfile: server/Dockerfile
+      target: runner
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      NODE_ENV: production
+      API_PORT: 4000
+      DATABASE_URL: ${APP_DATABASE_URL:-postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres-prod:5432/${POSTGRES_DB:-lead_qualification}?schema=public&connection_limit=20&pool_timeout=10}
+      REDIS_URL: ${APP_REDIS_URL:-redis://redis-app:6379}
+    expose:
+      - "4000"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:4000/ready"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    depends_on:
+      postgres-prod:
+        condition: service_healthy
+      redis-app:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+
+  worker:
+    image: leadqual-server:latest
+    profiles: ["app"]
+    build:
+      context: .
+      dockerfile: server/Dockerfile
+      target: runner
+    restart: unless-stopped
+    command: ["node", "dist/workers/index.js"]
+    env_file: .env
+    environment:
+      NODE_ENV: production
+      WORKER_HEALTH_PORT: 4001
+      DATABASE_URL: ${APP_DATABASE_URL:-postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres-prod:5432/${POSTGRES_DB:-lead_qualification}?schema=public&connection_limit=20&pool_timeout=10}
+      REDIS_URL: ${APP_REDIS_URL:-redis://redis-app:6379}
+    expose:
+      - "4001"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:4001/ready"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    depends_on:
+      redis-app:
+        condition: service_healthy
+      api:
+        condition: service_healthy
+
+  web:
+    image: leadqual-web:latest
+    profiles: ["app"]
+    build:
+      context: .
+      dockerfile: client/Dockerfile
+    restart: unless-stopped
+    ports:
+      - "8080:80"
+    depends_on:
+      api:
+        condition: service_healthy
+
+volumes:
+  postgres_data:
+  postgres_prod_data:
+  redis_local_data:
+  redis_app_data:

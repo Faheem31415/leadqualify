@@ -1,0 +1,17 @@
+{
+  "name": "lead-qualification",
+  "private": true,
+  "scripts": {
+    "setup:local": "docker compose --profile local up -d --wait postgres redis-local && npm --prefix server run prisma:generate && npm --prefix server run prisma:migrate",
+    "dev": "concurrently --kill-others --names api,worker,client \"npm --prefix server run dev\" \"npm --prefix server run worker\" \"npm --prefix client run dev\"",
+    "build": "npm --prefix server run prisma:generate && npm --prefix server run build && npm --prefix client run build",
+    "test": "npm --prefix server test && npm --prefix client test"
+  },
+  "devDependencies": {
+    "concurrently": "^10.1.0",
+    "prisma": "^6.19.3"
+  },
+  "dependencies": {
+    "@prisma/client": "^6.19.3"
+  }
+}

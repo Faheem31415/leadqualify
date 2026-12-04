@@ -1,0 +1,20 @@
+# Environment files (never commit secrets)
+.env
+.env.production
+.env.local
+.env.*.local
+
+# Dependencies
+node_modules/
+server/node_modules/
+client/node_modules/
+
+# Build outputs
+dist/
+server/dist/
+client/dist/
+*.tsbuildinfo
+
+# Logs & OS files
+*.log
+.DS_Store
