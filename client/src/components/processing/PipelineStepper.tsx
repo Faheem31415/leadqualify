@@ -1,4 +1,4 @@
-import { AlertCircle, CheckCircle2, Clock, Loader2, PauseCircle } from 'lucide-react';
+import { AlertCircle, Check, Clock, Loader2, PauseCircle } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import type { Campaign } from '@/types';
 
@@ -11,112 +11,81 @@ interface PipelineStep {
 }
 
 function getPipelineSteps(campaign: Campaign): PipelineStep[] {
-  const status = campaign.status;
   const stage = campaign.currentStage;
+  let activeIndex = 0;
 
-  const order = [
-    'UPLOAD',
-    'PREPROCESSING',
-    'REVIEW_PROMPTS',
-    'COMPANY_FIT',
-    'TITLE_FIT',
-    'DATA_CLEANUP',
-    'QUALIFIED_LEADS',
-  ];
-
-  let activeIdx = 0;
-  if (status === 'DRAFT' || status === 'UPLOADING') activeIdx = 0;
-  else if (status === 'PREPROCESSING') activeIdx = 1;
-  else if (status === 'AWAITING_PROMPT_REVIEW') activeIdx = 2;
-  else if (status === 'COMPANY_FIT') activeIdx = 3;
-  else if (status === 'TITLE_FIT') activeIdx = 4;
-  else if (status === 'POST_PROCESSING') activeIdx = 5;
-  else if (status === 'COMPLETED') activeIdx = 7;
-  else if (status === 'PAUSED' || status === 'FAILED' || status === 'CANCELLED') {
-    if (stage === 'IMPORT') activeIdx = 1;
-    else if (stage === 'GENERATE_PROMPTS') activeIdx = 2;
-    else if (stage === 'COMPANY_FIT') activeIdx = 3;
-    else if (stage === 'TITLE_FIT') activeIdx = 4;
-    else if (stage === 'POST_PROCESSING') activeIdx = 5;
-    else activeIdx = 1;
+  if (campaign.status === 'PREPROCESSING') activeIndex = 1;
+  else if (campaign.status === 'AWAITING_PROMPT_REVIEW') activeIndex = 2;
+  else if (campaign.status === 'COMPANY_FIT') activeIndex = 2;
+  else if (campaign.status === 'TITLE_FIT') activeIndex = 3;
+  else if (campaign.status === 'POST_PROCESSING') activeIndex = 4;
+  else if (campaign.status === 'COMPLETED') activeIndex = 5;
+  else if (campaign.status === 'PAUSED' || campaign.status === 'FAILED' || campaign.status === 'CANCELLED') {
+    if (stage === 'IMPORT') activeIndex = 0;
+    else if (stage === 'GENERATE_PROMPTS') activeIndex = 2;
+    else if (stage === 'COMPANY_FIT') activeIndex = 2;
+    else if (stage === 'TITLE_FIT') activeIndex = 3;
+    else if (stage === 'POST_PROCESSING' || stage === 'EXPORT') activeIndex = 4;
+    else activeIndex = 1;
   }
 
-  const labels = [
-    'Upload Files',
-    'Preprocessing',
-    'Review Prompts',
-    'Company Fit',
-    'Title Fit',
-    'Data Cleanup',
-    'Qualified Leads',
-  ];
-
-  return order.map((id, idx) => {
-    let stepStatus: StageUiStatus = 'Pending';
-    if (status === 'COMPLETED') {
-      stepStatus = 'Completed';
-    } else if (idx < activeIdx) {
-      stepStatus = 'Completed';
-    } else if (idx === activeIdx) {
-      if (status === 'FAILED' || status === 'CANCELLED') stepStatus = 'Failed';
-      else if (status === 'PAUSED') stepStatus = 'Paused';
-      else stepStatus = 'Running';
+  const labels = ['Import', 'Clean', 'Company Fit', 'Title Fit', 'Finalize'];
+  return labels.map((label, index) => {
+    let status: StageUiStatus = 'Pending';
+    if (campaign.status === 'COMPLETED' || index < activeIndex) {
+      status = 'Completed';
+    } else if (index === activeIndex) {
+      if (campaign.status === 'FAILED' || campaign.status === 'CANCELLED') status = 'Failed';
+      else if (campaign.status === 'PAUSED') status = 'Paused';
+      else if (campaign.status !== 'AWAITING_PROMPT_REVIEW') status = 'Running';
     }
-    return { id, label: labels[idx] ?? id, status: stepStatus };
+    return { id: label.toLowerCase().replace(/ /g, '-'), label, status };
   });
 }
 
 function StepIcon({ status }: { status: StageUiStatus }) {
-  switch (status) {
-    case 'Completed':
-      return <CheckCircle2 className="h-5 w-5 text-emerald-600" aria-hidden="true" />;
-    case 'Running':
-      return <Loader2 className="h-5 w-5 animate-spin text-amber-600" aria-hidden="true" />;
-    case 'Paused':
-      return <PauseCircle className="h-5 w-5 text-slate-600" aria-hidden="true" />;
-    case 'Failed':
-      return <AlertCircle className="h-5 w-5 text-red-600" aria-hidden="true" />;
-    default:
-      return <Clock className="h-5 w-5 text-slate-300" aria-hidden="true" />;
-  }
+  if (status === 'Completed') return <Check className="h-3.5 w-3.5" aria-hidden="true" />;
+  if (status === 'Running') return <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />;
+  if (status === 'Paused') return <PauseCircle className="h-3.5 w-3.5" aria-hidden="true" />;
+  if (status === 'Failed') return <AlertCircle className="h-3.5 w-3.5" aria-hidden="true" />;
+  return <Clock className="h-3.5 w-3.5" aria-hidden="true" />;
 }
 
 export function PipelineStepper({ campaign }: { campaign: Campaign }) {
   const steps = getPipelineSteps(campaign);
 
   return (
-    <nav aria-label="Qualification pipeline stages" className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-      <ol className="grid grid-cols-2 gap-3 sm:grid-cols-4 lg:grid-cols-7">
+    <nav
+      aria-label="Qualification pipeline stages"
+      className="overflow-x-auto rounded-xl border border-slate-200 bg-white px-4 py-5 shadow-sm sm:px-7"
+    >
+      <ol className="flex min-w-[560px] items-start">
         {steps.map((step, index) => (
-          <li
-            key={step.id}
-            className={cn(
-              'flex flex-col justify-between rounded-lg border p-3 transition-colors',
-              step.status === 'Running' && 'border-amber-300 bg-amber-50/50',
-              step.status === 'Completed' && 'border-emerald-200 bg-emerald-50/40',
-              step.status === 'Failed' && 'border-red-300 bg-red-50/50',
-              step.status === 'Paused' && 'border-slate-300 bg-slate-100/70',
-              step.status === 'Pending' && 'border-slate-200 bg-slate-50/40',
-            )}
-          >
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-[11px] font-medium text-slate-400">0{index + 1}</span>
-              <StepIcon status={step.status} />
-            </div>
-            <div className="mt-2">
-              <p className="text-xs font-semibold text-slate-900">{step.label}</p>
-              <p
+          <li key={step.id} className="relative flex-1">
+            {index < steps.length - 1 && (
+              <span
+                aria-hidden="true"
                 className={cn(
-                  'mt-0.5 text-[11px] font-medium',
-                  step.status === 'Completed' && 'text-emerald-700',
-                  step.status === 'Running' && 'text-amber-700',
-                  step.status === 'Failed' && 'text-red-700',
-                  step.status === 'Paused' && 'text-slate-600',
-                  step.status === 'Pending' && 'text-slate-400',
+                  'absolute left-1/2 right-[-50%] top-3 h-0.5 bg-slate-200',
+                  step.status === 'Completed' && 'bg-blue-600',
+                )}
+              />
+            )}
+            <div className="relative z-10 flex flex-col items-center text-center">
+              <span
+                className={cn(
+                  'flex h-6 w-6 items-center justify-center rounded-full border-2 bg-white',
+                  step.status === 'Completed' && 'border-blue-600 bg-blue-600 text-white',
+                  step.status === 'Running' && 'border-blue-600 bg-blue-600 text-white',
+                  step.status === 'Paused' && 'border-slate-500 bg-slate-500 text-white',
+                  step.status === 'Failed' && 'border-red-600 bg-red-600 text-white',
+                  step.status === 'Pending' && 'border-slate-300 text-slate-300',
                 )}
               >
-                {step.status}
-              </p>
+                <StepIcon status={step.status} />
+              </span>
+              <span className="mt-2 text-xs font-medium text-slate-700">{step.label}</span>
+              <span className="sr-only">{step.status}</span>
             </div>
           </li>
         ))}

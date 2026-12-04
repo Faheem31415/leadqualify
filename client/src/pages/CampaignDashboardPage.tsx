@@ -33,17 +33,13 @@ export function CampaignDashboardPage() {
     <div className="space-y-6">
       <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight text-slate-900">
-            Qualification Campaigns
-          </h1>
-          <p className="mt-1 text-sm text-slate-500">
-            Monitor outbound lead lists, ICP prompt tuning, and qualification throughput.
-          </p>
+          <h1 className="text-2xl font-bold tracking-tight text-slate-900">Campaigns</h1>
+          <p className="mt-1 text-sm text-slate-500">Build and monitor your lead lists.</p>
         </div>
-        <CreateCampaignButton />
+        <CreateCampaignButton label="Create Campaign" />
       </div>
 
-      <div className="flex flex-wrap items-center gap-3 rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
+      <div className="flex flex-col gap-3 rounded-xl border border-slate-200 bg-white p-3 shadow-sm sm:flex-row sm:items-center">
         <SearchCampaigns
           value={search}
           onChange={(v) => {
@@ -58,7 +54,7 @@ export function CampaignDashboardPage() {
             setStatusFilter(e.target.value);
             setCursorStack([undefined]);
           }}
-          className="h-10 rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600"
+          className="h-10 rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 sm:w-44"
         >
           <option value="ALL">All statuses</option>
           <option value="PREPROCESSING">Preprocessing</option>

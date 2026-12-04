@@ -1,6 +1,6 @@
 import { zodResolver } from '@hookform/resolvers/zod';
 import { FileSpreadsheet, FileText, UploadCloud } from 'lucide-react';
-import { useState } from 'react';
+import { useState, type DragEvent } from 'react';
 import { useForm } from 'react-hook-form';
 import { useNavigate } from 'react-router-dom';
 import { z } from 'zod';
@@ -106,24 +106,36 @@ export function CreateCampaignForm() {
     }
   };
 
+  const handleDrop = (
+    event: DragEvent<HTMLLabelElement>,
+    onFileSelected: (file: File) => void,
+  ) => {
+    event.preventDefault();
+    if (isSubmitting) return;
+    const file = event.dataTransfer.files[0];
+    if (file) {
+      onFileSelected(file);
+      setErrorMessage(null);
+    }
+  };
+
   return (
-    <Card className="mx-auto max-w-2xl">
+    <Card className="mx-auto max-w-3xl">
       <CardHeader>
-        <CardTitle className="text-xl">Create Qualification Campaign</CardTitle>
+        <CardTitle className="text-lg">Campaign details</CardTitle>
         <CardDescription>
-          Upload your outbound leads CSV and Ideal Customer Profile (ICP) PDF. Files upload directly
-          to object storage and stream through the background qualification pipeline.
+          Add a campaign name and upload the leads list with its Ideal Customer Profile.
         </CardDescription>
       </CardHeader>
       <CardContent>
-        <form onSubmit={handleSubmit(onSubmit)} className="space-y-6" noValidate>
+        <form onSubmit={handleSubmit(onSubmit)} className="space-y-5" noValidate>
           <div className="space-y-2">
             <label htmlFor="campaign-name" className="block text-sm font-medium text-slate-700">
-              Campaign Name
+              Campaign name
             </label>
             <Input
               id="campaign-name"
-              placeholder="e.g. Q4 Enterprise SaaS Outbound"
+              placeholder="e.g. Honeybadger – Tech Companies"
               disabled={isSubmitting}
               {...register('name')}
             />
@@ -132,16 +144,26 @@ export function CreateCampaignForm() {
             )}
           </div>
 
-          <div className="grid gap-4 sm:grid-cols-2">
-            <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50/70 p-4">
-              <label htmlFor="csv-upload" className="flex cursor-pointer flex-col gap-2">
-                <div className="flex items-center gap-2 text-sm font-semibold text-slate-800">
-                  <FileSpreadsheet className="h-4 w-4 text-blue-600" aria-hidden="true" />
-                  <span>Leads CSV File</span>
-                </div>
-                <p className="text-xs text-slate-500">
-                  Supports thousands of rows. Streamed & deduplicated automatically.
-                </p>
+          <div className="space-y-4">
+            <div className="space-y-2">
+              <p className="text-sm font-medium text-slate-700">Upload leads CSV</p>
+              <label
+                htmlFor="csv-upload"
+                onDragOver={(event) => event.preventDefault()}
+                onDrop={(event) =>
+                  handleDrop(event, (file) => {
+                    setCsvFile(file);
+                    setCsvProgress(0);
+                  })
+                }
+                className="flex min-h-28 cursor-pointer flex-col items-center justify-center rounded-lg border border-dashed border-slate-300 bg-slate-50/60 px-5 py-4 text-center transition-colors hover:border-blue-400 hover:bg-blue-50/40 focus-within:ring-2 focus-within:ring-blue-600 focus-within:ring-offset-2"
+              >
+                <UploadCloud className="h-5 w-5 text-slate-500" aria-hidden="true" />
+                <span className="mt-2 text-sm text-slate-600">
+                  Drag and drop your CSV here, or{' '}
+                  <span className="font-medium text-blue-700">choose file</span>
+                </span>
+                <span className="mt-1 text-xs text-slate-400">CSV up to 500 MiB</span>
                 <input
                   id="csv-upload"
                   type="file"
@@ -150,16 +172,25 @@ export function CreateCampaignForm() {
                   onChange={(e) => {
                     setCsvFile(e.target.files?.[0] ?? null);
                     setCsvProgress(0);
+                    setErrorMessage(null);
                   }}
-                  className="mt-1 block w-full text-xs text-slate-600 file:mr-3 file:rounded-md file:border-0 file:bg-blue-50 file:px-3 file:py-1.5 file:text-xs file:font-semibold file:text-blue-700 hover:file:bg-blue-100"
+                  className="sr-only"
                 />
               </label>
               {csvFile && (
-                <div className="mt-2 text-xs text-slate-600">
-                  <span className="font-medium">{csvFile.name}</span> (
-                  {(csvFile.size / 1024).toFixed(1)} KB)
+                <div className="flex items-center justify-between gap-3 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-600">
+                  <span className="flex min-w-0 items-center gap-2">
+                    <FileSpreadsheet
+                      className="h-4 w-4 shrink-0 text-blue-600"
+                      aria-hidden="true"
+                    />
+                    <span className="truncate font-medium">{csvFile.name}</span>
+                    <span className="shrink-0 text-slate-400">
+                      {(csvFile.size / 1024).toFixed(1)} KB
+                    </span>
+                  </span>
                   {isSubmitting && (
-                    <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-slate-200">
+                    <div className="h-1.5 w-24 shrink-0 overflow-hidden rounded-full bg-slate-200">
                       <div
                         className="h-full bg-blue-600 transition-all"
                         style={{ width: `${csvProgress}%` }}
@@ -170,15 +201,25 @@ export function CreateCampaignForm() {
               )}
             </div>
 
-            <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50/70 p-4">
-              <label htmlFor="icp-upload" className="flex cursor-pointer flex-col gap-2">
-                <div className="flex items-center gap-2 text-sm font-semibold text-slate-800">
-                  <FileText className="h-4 w-4 text-indigo-600" aria-hidden="true" />
-                  <span>ICP Document (PDF)</span>
-                </div>
-                <p className="text-xs text-slate-500">
-                  Text-readable PDF used to generate company-fit and title-fit prompts.
-                </p>
+            <div className="space-y-2">
+              <p className="text-sm font-medium text-slate-700">Upload ICP (PDF)</p>
+              <label
+                htmlFor="icp-upload"
+                onDragOver={(event) => event.preventDefault()}
+                onDrop={(event) =>
+                  handleDrop(event, (file) => {
+                    setIcpFile(file);
+                    setIcpProgress(0);
+                  })
+                }
+                className="flex min-h-28 cursor-pointer flex-col items-center justify-center rounded-lg border border-dashed border-slate-300 bg-slate-50/60 px-5 py-4 text-center transition-colors hover:border-blue-400 hover:bg-blue-50/40 focus-within:ring-2 focus-within:ring-blue-600 focus-within:ring-offset-2"
+              >
+                <UploadCloud className="h-5 w-5 text-slate-500" aria-hidden="true" />
+                <span className="mt-2 text-sm text-slate-600">
+                  Drag and drop your ICP PDF here, or{' '}
+                  <span className="font-medium text-blue-700">choose file</span>
+                </span>
+                <span className="mt-1 text-xs text-slate-400">PDF up to 500 MiB</span>
                 <input
                   id="icp-upload"
                   type="file"
@@ -187,18 +228,24 @@ export function CreateCampaignForm() {
                   onChange={(e) => {
                     setIcpFile(e.target.files?.[0] ?? null);
                     setIcpProgress(0);
+                    setErrorMessage(null);
                   }}
-                  className="mt-1 block w-full text-xs text-slate-600 file:mr-3 file:rounded-md file:border-0 file:bg-indigo-50 file:px-3 file:py-1.5 file:text-xs file:font-semibold file:text-indigo-700 hover:file:bg-indigo-100"
+                  className="sr-only"
                 />
               </label>
               {icpFile && (
-                <div className="mt-2 text-xs text-slate-600">
-                  <span className="font-medium">{icpFile.name}</span> (
-                  {(icpFile.size / 1024).toFixed(1)} KB)
+                <div className="flex items-center justify-between gap-3 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-600">
+                  <span className="flex min-w-0 items-center gap-2">
+                    <FileText className="h-4 w-4 shrink-0 text-blue-600" aria-hidden="true" />
+                    <span className="truncate font-medium">{icpFile.name}</span>
+                    <span className="shrink-0 text-slate-400">
+                      {(icpFile.size / 1024).toFixed(1)} KB
+                    </span>
+                  </span>
                   {isSubmitting && (
-                    <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-slate-200">
+                    <div className="h-1.5 w-24 shrink-0 overflow-hidden rounded-full bg-slate-200">
                       <div
-                        className="h-full bg-indigo-600 transition-all"
+                        className="h-full bg-blue-600 transition-all"
                         style={{ width: `${icpProgress}%` }}
                       />
                     </div>
@@ -217,14 +264,18 @@ export function CreateCampaignForm() {
             </div>
           )}
 
-          <div className="flex items-center justify-end gap-3 pt-2">
-            <div className="flex items-center gap-1.5 text-xs text-slate-500">
-              <UploadCloud className="h-4 w-4" aria-hidden="true" />
-              <span>Direct presigned upload</span>
-            </div>
+          <div className="flex items-center justify-end gap-2 border-t border-slate-100 pt-4">
+            <button
+              type="button"
+              disabled={isSubmitting}
+              onClick={() => navigate('/')}
+              className="inline-flex h-10 items-center justify-center rounded-lg border border-slate-300 bg-white px-4 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+            >
+              Cancel
+            </button>
             <CreateCampaignButton
               type="submit"
-              label="Create & Start Preprocessing"
+              label="Create Campaign"
               isLoading={isSubmitting}
             />
           </div>

@@ -1,53 +1,44 @@
 import type { Campaign } from '@/types';
+import { formatNumber } from '@/lib/utils';
 import { StageMetricCard } from './StageMetricCard';
 
 export function ProcessingSummary({ campaign }: { campaign: Campaign }) {
+  const breakdown = [
+    ['Blank emails (dropped)', campaign.blankEmailCount],
+    ['Malformed emails (dropped)', campaign.malformedEmailCount],
+    ['Duplicate emails (dropped)', campaign.duplicateEmailCount],
+    ['Personal emails (dropped)', campaign.personalEmailDropCount],
+    ['Domain mismatch (dropped)', campaign.domainMismatchDropCount],
+    ['Company no fit', campaign.companyNoFitCount],
+    ['Title no fit', campaign.titleNoFitCount],
+  ] as const;
+
   return (
-    <section aria-label="Campaign qualification metrics">
-      <h2 className="mb-3 text-sm font-semibold uppercase tracking-wider text-slate-500">
-        Funnel Metrics
-      </h2>
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
-        <StageMetricCard label="Total imported leads" value={campaign.totalImported} tone="blue" />
+    <section id="summary" aria-label="Campaign qualification metrics" className="space-y-4">
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+        <StageMetricCard label="Total imported" value={campaign.totalImported} tone="blue" />
         <StageMetricCard
-          label="Dropped: blank email"
-          value={campaign.blankEmailCount}
-          tone={campaign.blankEmailCount > 0 ? 'red' : 'neutral'}
-        />
-        <StageMetricCard
-          label="Dropped: malformed email"
-          value={campaign.malformedEmailCount}
-          tone={campaign.malformedEmailCount > 0 ? 'red' : 'neutral'}
-        />
-        <StageMetricCard
-          label="Dropped: duplicate email"
-          value={campaign.duplicateEmailCount}
-          tone={campaign.duplicateEmailCount > 0 ? 'red' : 'neutral'}
-        />
-        <StageMetricCard
-          label="Remaining after preprocessing"
+          label="After cleaning"
           value={campaign.remainingAfterPreprocessing}
           tone="blue"
         />
-        <StageMetricCard label="Company fit count" value={campaign.companyFitCount} tone="green" />
-        <StageMetricCard label="Company no-fit count" value={campaign.companyNoFitCount} tone="amber" />
-        <StageMetricCard label="Title fit count" value={campaign.titleFitCount} tone="green" />
-        <StageMetricCard label="Title no-fit count" value={campaign.titleNoFitCount} tone="amber" />
-        <StageMetricCard
-          label="Dropped: personal email"
-          value={campaign.personalEmailDropCount}
-          tone={campaign.personalEmailDropCount > 0 ? 'red' : 'neutral'}
-        />
-        <StageMetricCard
-          label="Dropped: domain mismatch"
-          value={campaign.domainMismatchDropCount}
-          tone={campaign.domainMismatchDropCount > 0 ? 'red' : 'neutral'}
-        />
-        <StageMetricCard
-          label="Final qualified leads"
-          value={campaign.finalQualifiedCount}
-          tone="green"
-        />
+        <StageMetricCard label="Company fit" value={campaign.companyFitCount} tone="green" />
+        <StageMetricCard label="Title fit" value={campaign.titleFitCount} tone="green" />
+        <StageMetricCard label="Final qualified" value={campaign.finalQualifiedCount} tone="green" />
+      </div>
+
+      <div className="rounded-xl border border-slate-200 bg-white shadow-sm">
+        <div className="border-b border-slate-100 px-4 py-3">
+          <h2 className="text-sm font-semibold text-slate-900">Processing Breakdown</h2>
+        </div>
+        <dl className="divide-y divide-slate-100 px-4">
+          {breakdown.map(([label, value]) => (
+            <div key={label} className="flex items-center justify-between gap-4 py-2.5 text-xs">
+              <dt className="text-slate-600">{label}</dt>
+              <dd className="font-semibold tabular-nums text-slate-900">{formatNumber(value)}</dd>
+            </div>
+          ))}
+        </dl>
       </div>
     </section>
   );

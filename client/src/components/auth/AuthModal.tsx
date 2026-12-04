@@ -55,7 +55,7 @@ export function AuthModal({
       <Card className="w-full max-w-md shadow-xl">
         <CardHeader>
           <CardTitle id="auth-dialog-title">
-            {mode === 'login' ? 'Sign in to LeadQualify' : 'Create an account'}
+            {mode === 'login' ? 'Sign in to Roister' : 'Create an account'}
           </CardTitle>
           <CardDescription>
             {mode === 'login'

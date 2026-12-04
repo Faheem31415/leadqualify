@@ -10,7 +10,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Badge } from '@/components/ui/badge';
 import { Skeleton } from '@/components/ui/dialog';
 import { useDebounce } from '@/hooks/useDebounce';
-import { formatDateTime } from '@/lib/utils';
 import { campaignApi } from '@/services/api';
 import type { Lead } from '@/types';
 import { ExportCsvButton } from './ExportCsvButton';
@@ -64,26 +63,21 @@ export function QualifiedLeadsTable({ campaignId }: { campaignId: string }) {
 
   const columns = useMemo(
     () => [
-      columnHelper.accessor((row) => row.normalizedName || [row.firstName, row.lastName].filter(Boolean).join(' ') || '—', {
-        id: 'name',
-        header: 'Name',
-        size: 160,
-        cell: (info) => <span className="font-medium text-slate-900">{info.getValue()}</span>,
-      }),
       columnHelper.accessor((row) => row.normalizedEmail || row.email || '—', {
         id: 'email',
         header: 'Email',
-        size: 200,
+        size: 210,
+      }),
+      columnHelper.accessor((row) => row.firstName || '—', {
+        id: 'firstName',
+        header: 'First name',
+        size: 130,
+        cell: (info) => <span className="font-medium text-slate-900">{info.getValue()}</span>,
       }),
       columnHelper.accessor((row) => row.normalizedCompanyName || row.companyName || '—', {
         id: 'company',
         header: 'Company',
-        size: 160,
-      }),
-      columnHelper.accessor((row) => row.jobTitle || '—', {
-        id: 'jobTitle',
-        header: 'Job title',
-        size: 170,
+        size: 190,
       }),
       columnHelper.accessor('companyFitDecision', {
         header: 'Company fit',
@@ -102,27 +96,6 @@ export function QualifiedLeadsTable({ campaignId }: { campaignId: string }) {
           if (!val) return <span className="text-slate-400">—</span>;
           return <Badge variant={val === 'fit' ? 'green' : 'red'}>{val}</Badge>;
         },
-      }),
-      columnHelper.accessor(
-        (row) => row.titleFitReason || row.companyFitReason || '—',
-        {
-          id: 'qualificationReason',
-          header: 'Qualification reason',
-          size: 230,
-        },
-      ),
-      columnHelper.accessor('dropReason', {
-        header: 'Drop reason',
-        size: 140,
-        cell: (info) => {
-          const val = info.getValue();
-          return val ? <Badge variant="red">{val}</Badge> : <span className="text-slate-400">—</span>;
-        },
-      }),
-      columnHelper.accessor('updatedAt', {
-        header: 'Updated at',
-        size: 130,
-        cell: (info) => formatDateTime(info.getValue()),
       }),
     ],
     [],
@@ -193,7 +166,7 @@ export function QualifiedLeadsTable({ campaignId }: { campaignId: string }) {
           </div>
         ) : (
           <div ref={tableContainerRef} className="max-h-[560px] overflow-auto">
-            <table className="w-full min-w-[1250px] border-collapse text-left">
+            <table className="w-full min-w-[760px] border-collapse text-left">
               <thead className="sticky top-0 z-10 block border-b border-slate-200 bg-slate-50">
                 {table.getHeaderGroups().map((headerGroup) => (
                   <tr
@@ -204,7 +177,7 @@ export function QualifiedLeadsTable({ campaignId }: { campaignId: string }) {
                       <th
                         key={header.id}
                         style={{ width: header.getSize() }}
-                        className="px-3 py-3 text-xs font-semibold uppercase tracking-wider text-slate-500"
+                        className="px-3 py-3 text-xs font-semibold text-slate-600"
                       >
                         {flexRender(header.column.columnDef.header, header.getContext())}
                       </th>

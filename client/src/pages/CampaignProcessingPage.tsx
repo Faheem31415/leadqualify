@@ -1,8 +1,9 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { ArrowLeft, ArrowRight, FileUp, Trash2 } from 'lucide-react';
+import { ArrowLeft, ExternalLink, FileText, FileUp, Trash2 } from 'lucide-react';
 import { useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { CampaignStatusBadge } from '@/components/campaigns/CampaignStatusBadge';
+import { CampaignDetailTabs } from '@/components/campaigns/CampaignDetailTabs';
 import { CancelCampaignButton } from '@/components/processing/CancelCampaignButton';
 import { CurrentBatchIndicator } from '@/components/processing/CurrentBatchIndicator';
 import { PauseResumeControls } from '@/components/processing/PauseResumeControls';
@@ -99,7 +100,7 @@ export function CampaignProcessingPage() {
     cancelMutation.isPending;
 
   return (
-    <div className="space-y-6">
+    <div id="overview" className="space-y-5 scroll-mt-6">
       <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <Link
@@ -147,15 +148,10 @@ export function CampaignProcessingPage() {
               {deleteMutation.isPending ? 'Deleting...' : 'Delete'}
             </Button>
           )}
-          <Link
-            to={`/campaigns/${campaign.id}/results`}
-            className="inline-flex h-10 items-center gap-1.5 rounded-lg bg-slate-900 px-4 text-sm font-medium text-white hover:bg-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600"
-          >
-            Qualified Leads
-            <ArrowRight className="h-4 w-4" aria-hidden="true" />
-          </Link>
         </div>
       </div>
+
+      <CampaignDetailTabs campaignId={campaign.id} />
 
       {campaign.errorMessage && (
         <div role="alert" className="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-800">
@@ -233,30 +229,87 @@ export function CampaignProcessingPage() {
         </CardContent>
       </Card>
 
-      {(campaign.status === 'AWAITING_PROMPT_REVIEW' ||
-        Boolean(campaign.companyFitPrompt) ||
-        Boolean(campaign.titleFitPrompt)) && (
-        <div className="grid gap-6 lg:grid-cols-3">
-          <div className="lg:col-span-2">
-            <PromptEditor
-              campaign={campaign}
-              onSave={async (prompts) => {
-                await savePromptsMutation.mutateAsync(prompts);
-              }}
-              onStartQualification={async () => {
-                await startMutation.mutateAsync();
-              }}
-              isSaving={savePromptsMutation.isPending}
-              isStarting={startMutation.isPending}
-            />
+      <div id="prompts" className="scroll-mt-6">
+        {(campaign.status === 'AWAITING_PROMPT_REVIEW' ||
+          Boolean(campaign.companyFitPrompt) ||
+          Boolean(campaign.titleFitPrompt)) ? (
+          <div className="grid gap-5 lg:grid-cols-3">
+            <div className="lg:col-span-2">
+              <PromptEditor
+                campaign={campaign}
+                onSave={async (prompts) => {
+                  await savePromptsMutation.mutateAsync(prompts);
+                }}
+                onStartQualification={async () => {
+                  await startMutation.mutateAsync();
+                }}
+                isSaving={savePromptsMutation.isPending}
+                isStarting={startMutation.isPending}
+              />
+            </div>
+            <div>
+              <PromptPreview extractedIcpText={campaign.extractedIcpText} />
+            </div>
           </div>
-          <div>
-            <PromptPreview extractedIcpText={campaign.extractedIcpText} />
-          </div>
-        </div>
-      )}
+        ) : (
+          <Card>
+            <CardContent className="py-5 text-sm text-slate-500">
+              Qualification prompts will be available after the ICP file is processed.
+            </CardContent>
+          </Card>
+        )}
+      </div>
 
       <ProcessingSummary campaign={campaign} />
+
+      <div id="files" className="scroll-mt-6">
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-sm">Source Files</CardTitle>
+          </CardHeader>
+          <CardContent className="grid gap-3 sm:grid-cols-2">
+            {[
+              { label: 'Leads CSV', fileUrl: campaign.csvFileUrl, type: 'CSV' },
+              { label: 'ICP document', fileUrl: campaign.icpFileUrl, type: 'PDF' },
+            ].map((file) => {
+              const isWebUrl =
+                file.fileUrl?.startsWith('https://') || file.fileUrl?.startsWith('http://');
+              return (
+                <div
+                  key={file.label}
+                  className="flex items-center justify-between gap-3 rounded-lg border border-slate-200 p-3"
+                >
+                  <div className="flex min-w-0 items-center gap-3">
+                    <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-blue-50 text-blue-700">
+                      <FileText className="h-4 w-4" aria-hidden="true" />
+                    </span>
+                    <div className="min-w-0">
+                      <p className="text-sm font-medium text-slate-800">{file.label}</p>
+                      <p className="text-xs text-slate-500">
+                        {file.fileUrl ? `${file.type} uploaded` : 'Not available'}
+                      </p>
+                    </div>
+                  </div>
+                  {isWebUrl && file.fileUrl ? (
+                    <a
+                      href={file.fileUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex shrink-0 items-center gap-1 text-xs font-medium text-blue-700 hover:text-blue-800"
+                    >
+                      Open <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+                    </a>
+                  ) : (
+                    <span className="shrink-0 text-xs text-slate-400">
+                      {file.fileUrl ? 'Stored securely' : '—'}
+                    </span>
+                  )}
+                </div>
+              );
+            })}
+          </CardContent>
+        </Card>
+      </div>
 
       <Card>
         <CardHeader>

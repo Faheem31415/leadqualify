@@ -1,7 +1,7 @@
 import { useQueryClient } from '@tanstack/react-query';
-import { Filter, LogIn, LogOut } from 'lucide-react';
+import { BriefcaseBusiness, LayoutGrid, LogIn, LogOut, Settings } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import { Link, Route, Routes } from 'react-router-dom';
+import { Link, Route, Routes, useLocation } from 'react-router-dom';
 import { AuthModal } from '@/components/auth/AuthModal';
 import { Button } from '@/components/ui/button';
 import { CampaignDashboardPage } from '@/pages/CampaignDashboardPage';
@@ -12,9 +12,12 @@ import { authApi, clearAccessToken, getAccessToken, type AuthUser } from '@/serv
 
 export function AppRouter() {
   const queryClient = useQueryClient();
+  const location = useLocation();
   const [user, setUser] = useState<AuthUser | null>(null);
   const [authRequired, setAuthRequired] = useState(false);
   const [authModalOpen, setAuthModalOpen] = useState(false);
+  const campaignsActive =
+    location.pathname === '/' || location.pathname.startsWith('/campaigns');
 
   useEffect(() => {
     let active = true;
@@ -62,51 +65,122 @@ export function AppRouter() {
   };
 
   return (
-    <div className="min-h-screen bg-slate-50">
-      <header className="border-b border-slate-200 bg-white">
-        <div className="mx-auto flex h-14 max-w-7xl items-center justify-between px-4 sm:px-6 lg:px-8">
+    <div className="min-h-screen bg-slate-50 md:flex">
+      <aside className="hidden w-56 shrink-0 border-r border-slate-200 bg-white md:flex md:flex-col">
+        <div className="flex h-16 items-center gap-2.5 border-b border-slate-100 px-5">
+          <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-blue-600 text-white">
+            <BriefcaseBusiness className="h-4 w-4" aria-hidden="true" />
+          </span>
           <Link
             to="/"
-            className="flex items-center gap-2 font-semibold text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 rounded"
+            className="font-semibold tracking-tight text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 rounded"
           >
-            <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-blue-600 text-white">
-              <Filter className="h-4 w-4" aria-hidden="true" />
-            </span>
-            <span>LeadQualify</span>
+            roister
           </Link>
-          <nav aria-label="Primary navigation" className="flex items-center gap-4 text-sm">
-            <Link to="/" className="font-medium text-slate-600 hover:text-slate-900">
-              Campaigns
-            </Link>
-            <Link to="/campaigns/new" className="font-medium text-blue-600 hover:text-blue-700">
-              New Campaign
-            </Link>
-            {user && getAccessToken() ? (
-              <div className="flex items-center gap-2 border-l border-slate-200 pl-3">
-                <span className="hidden text-xs text-slate-500 sm:inline">{user.email}</span>
-                <Button variant="ghost" size="sm" onClick={handleSignOut}>
-                  <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
-                  Sign out
-                </Button>
-              </div>
-            ) : (
-              <Button variant="outline" size="sm" onClick={() => setAuthModalOpen(true)}>
-                <LogIn className="h-3.5 w-3.5" aria-hidden="true" />
-                Sign in
-              </Button>
-            )}
-          </nav>
         </div>
-      </header>
 
-      <main className="mx-auto max-w-7xl px-4 py-6 sm:px-6 lg:px-8">
-        <Routes>
-          <Route path="/" element={<CampaignDashboardPage />} />
-          <Route path="/campaigns/new" element={<CreateCampaignPage />} />
-          <Route path="/campaigns/:campaignId" element={<CampaignProcessingPage />} />
-          <Route path="/campaigns/:campaignId/results" element={<QualifiedLeadsPage />} />
-        </Routes>
-      </main>
+        <nav aria-label="Primary navigation" className="flex-1 space-y-1 px-3 py-5">
+          <p className="px-3 pb-2 text-[10px] font-semibold uppercase tracking-[0.16em] text-slate-400">
+            Workspace
+          </p>
+          <Link
+            to="/"
+            aria-current={campaignsActive ? 'page' : undefined}
+            className={`flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm font-medium transition-colors ${
+              campaignsActive
+                ? 'bg-blue-50 text-blue-700'
+                : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
+            }`}
+          >
+            <LayoutGrid className="h-4 w-4" aria-hidden="true" />
+            Campaigns
+          </Link>
+          <div
+            aria-disabled="true"
+            title="Settings are not available yet"
+            className="flex cursor-not-allowed items-center gap-2.5 rounded-lg px-3 py-2 text-sm font-medium text-slate-400"
+          >
+            <Settings className="h-4 w-4" aria-hidden="true" />
+            Settings
+          </div>
+        </nav>
+
+        <div className="border-t border-slate-100 p-3">
+          {user && getAccessToken() ? (
+            <div className="space-y-2">
+              <p className="truncate px-2 text-xs text-slate-500">{user.email}</p>
+              <Button
+                variant="ghost"
+                size="sm"
+                className="w-full justify-start"
+                onClick={handleSignOut}
+              >
+                <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
+                Sign out
+              </Button>
+            </div>
+          ) : (
+            <Button
+              variant="outline"
+              size="sm"
+              className="w-full"
+              onClick={() => setAuthModalOpen(true)}
+            >
+              <LogIn className="h-3.5 w-3.5" aria-hidden="true" />
+              Sign in
+            </Button>
+          )}
+        </div>
+      </aside>
+
+      <div className="min-w-0 flex-1">
+        <header className="flex h-14 items-center justify-between border-b border-slate-200 bg-white px-4 md:hidden">
+          <Link to="/" className="font-semibold tracking-tight text-slate-900">
+            roister
+          </Link>
+          {user && getAccessToken() ? (
+            <Button variant="ghost" size="sm" onClick={handleSignOut}>
+              <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
+              Sign out
+            </Button>
+          ) : (
+            <Button variant="outline" size="sm" onClick={() => setAuthModalOpen(true)}>
+              <LogIn className="h-3.5 w-3.5" aria-hidden="true" />
+              Sign in
+            </Button>
+          )}
+        </header>
+
+        <nav
+          aria-label="Mobile navigation"
+          className="flex gap-2 border-b border-slate-200 bg-white px-4 py-2 md:hidden"
+        >
+          <Link
+            to="/"
+            aria-current={campaignsActive ? 'page' : undefined}
+            className={`rounded-md px-3 py-1.5 text-sm font-medium ${
+              campaignsActive ? 'bg-blue-50 text-blue-700' : 'text-slate-600'
+            }`}
+          >
+            Campaigns
+          </Link>
+          <Link
+            to="/campaigns/new"
+            className="rounded-md px-3 py-1.5 text-sm font-medium text-slate-600"
+          >
+            Create campaign
+          </Link>
+        </nav>
+
+        <main className="mx-auto w-full max-w-7xl px-4 py-6 sm:px-6 lg:px-8">
+          <Routes>
+            <Route path="/" element={<CampaignDashboardPage />} />
+            <Route path="/campaigns/new" element={<CreateCampaignPage />} />
+            <Route path="/campaigns/:campaignId" element={<CampaignProcessingPage />} />
+            <Route path="/campaigns/:campaignId/results" element={<QualifiedLeadsPage />} />
+          </Routes>
+        </main>
+        </div>
 
       <AuthModal
         open={authModalOpen}
