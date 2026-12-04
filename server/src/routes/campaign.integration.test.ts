@@ -124,6 +124,7 @@ vi.mock('../repositories/job.repository.js', () => ({
       return mockCheckpoints.get(`${campaignId}:${stage}`) ?? null;
     }),
     listByCampaign: vi.fn(async () => []),
+    cancelPendingBatches: vi.fn(async () => {}),
   },
 }));
 
@@ -235,7 +236,7 @@ describe('Campaign lifecycle, pause/resume, retry & recovery API integration', (
       updatedAt: new Date(),
     });
 
-    // 9. Resume from batch 5 with cursor
+    // 9. Resume by asking the coordinator to schedule only unfinished work.
     const resumeRes = await request(app).post(`/api/campaigns/${campaignId}/resume`);
     expect(resumeRes.status).toBe(202);
     expect(resumeRes.body.data.status).toBe('COMPANY_FIT');
@@ -243,8 +244,7 @@ describe('Campaign lifecycle, pause/resume, retry & recovery API integration', (
     expect(lastJob).toMatchObject({
       campaignId,
       stage: 'COMPANY_FIT',
-      batchNumber: 5,
-      cursor: 'lead_cursor_200',
+      batchNumber: 0,
     });
 
     // 10. Simulate failure and retry from failed stage

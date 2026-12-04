@@ -226,7 +226,7 @@ export class CampaignService {
       status: 'COMPANY_FIT',
       currentStage: 'COMPANY_FIT',
       currentBatch: 0,
-      totalBatches: Math.max(1, Math.ceil(campaign.remainingAfterPreprocessing / 50)),
+      totalBatches: 0,
       errorMessage: null,
     });
 
@@ -240,8 +240,7 @@ export class CampaignService {
     await enqueueStageJob({
       campaignId,
       stage: 'COMPANY_FIT',
-      batchNumber: 1,
-      cursor: null,
+      batchNumber: 0,
     });
 
     return updated;
@@ -259,6 +258,9 @@ export class CampaignService {
     const updated = await campaignRepository.update(campaignId, {
       status: 'PAUSED',
     });
+    if (campaign.currentStage === 'COMPANY_FIT' || campaign.currentStage === 'TITLE_FIT') {
+      await jobRepository.cancelPendingBatches(campaignId, campaign.currentStage);
+    }
 
     await campaignRepository.logEvent({
       campaignId,
@@ -277,10 +279,6 @@ export class CampaignService {
     }
 
     const stage: JobStage = campaign.currentStage ?? 'COMPANY_FIT';
-    const lastCheckpoint = await jobRepository.findLastCompletedCheckpoint(campaignId, stage);
-    const nextBatchNumber = lastCheckpoint ? lastCheckpoint.batchNumber + 1 : 1;
-    const nextCursor = lastCheckpoint?.cursor ?? null;
-
     const nextStatus = statusForStage(stage);
     const updated = await campaignRepository.update(campaignId, {
       status: nextStatus,
@@ -292,14 +290,13 @@ export class CampaignService {
       campaignId,
       stage,
       eventType: 'CAMPAIGN_RESUMED',
-      message: `Resuming ${stage} from batch ${nextBatchNumber}`,
+      message: `Resuming ${stage}`,
     });
 
     await enqueueStageJob({
       campaignId,
       stage,
-      batchNumber: nextBatchNumber,
-      cursor: nextCursor,
+      batchNumber: stage === 'COMPANY_FIT' || stage === 'TITLE_FIT' ? 0 : 1,
     });
 
     return updated;
@@ -312,13 +309,7 @@ export class CampaignService {
     }
 
     const stage: JobStage = campaign.lastFailedStage ?? campaign.currentStage ?? 'IMPORT';
-    const lastCheckpoint = await jobRepository.findLastCompletedCheckpoint(campaignId, stage);
-    const nextBatchNumber = stage === 'IMPORT' || stage === 'GENERATE_PROMPTS'
-      ? 1
-      : lastCheckpoint
-        ? lastCheckpoint.batchNumber + 1
-        : 1;
-    const nextCursor = lastCheckpoint?.cursor ?? null;
+    const nextBatchNumber = stage === 'COMPANY_FIT' || stage === 'TITLE_FIT' ? 0 : 1;
 
     const updated = await campaignRepository.update(campaignId, {
       status: statusForStage(stage),
@@ -338,7 +329,6 @@ export class CampaignService {
         campaignId,
         stage,
         batchNumber: nextBatchNumber,
-        cursor: nextCursor,
       },
       `retry-${Date.now()}`,
     );

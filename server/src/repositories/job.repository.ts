@@ -60,6 +60,35 @@ export class JobRepository {
     });
   }
 
+  async findHighestBatchNumber(campaignId: string, stage: JobStage): Promise<number> {
+    const result = await prisma.campaignJob.aggregate({
+      where: { campaignId, stage },
+      _max: { batchNumber: true },
+    });
+    return result._max.batchNumber ?? 0;
+  }
+
+  async hasIncompleteBatches(campaignId: string, stage: JobStage): Promise<boolean> {
+    const count = await prisma.campaignJob.count({
+      where: {
+        campaignId,
+        stage,
+        // A BullMQ retry briefly appears as FAILED in the database before it
+        // runs again. Treat it as outstanding so a stage cannot advance over
+        // a delayed retry.
+        status: { in: ['PENDING', 'RUNNING', 'FAILED'] },
+      },
+    });
+    return count > 0;
+  }
+
+  async cancelPendingBatches(campaignId: string, stage: JobStage): Promise<void> {
+    await prisma.campaignJob.updateMany({
+      where: { campaignId, stage, status: 'PENDING' },
+      data: { status: 'CANCELLED', completedAt: new Date() },
+    });
+  }
+
   async listByCampaign(campaignId: string): Promise<CampaignJob[]> {
     return prisma.campaignJob.findMany({
       where: { campaignId },

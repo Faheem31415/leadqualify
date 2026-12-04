@@ -187,6 +187,7 @@ class OpenAiCompatibleLlmService implements LlmService {
   private readonly cooldownUntil = new Map<string, number>();
   private readonly disabledProviders = new Map<string, string>();
   private readonly maxLeadBatchByProvider = new Map<string, number>();
+  private nextProviderIndex = 0;
 
   constructor(private readonly providers: LlmProviderConfig[]) {}
 
@@ -237,7 +238,17 @@ class OpenAiCompatibleLlmService implements LlmService {
       let transientFailureCount = 0;
       const permanentFailures: string[] = [];
 
-      for (const provider of availableProviders) {
+      // Start each new request at a different healthy provider. This keeps a
+      // multi-provider pool busy instead of using the first provider until it
+      // returns a 429, while retaining ordered failover within this request.
+      const startIndex = this.nextProviderIndex % availableProviders.length;
+      this.nextProviderIndex = (startIndex + 1) % availableProviders.length;
+      const orderedProviders = [
+        ...availableProviders.slice(startIndex),
+        ...availableProviders.slice(0, startIndex),
+      ];
+
+      for (const provider of orderedProviders) {
         try {
           const response = await fetch(`${provider.baseUrl.replace(/\/+$/, '')}/chat/completions`, {
             method: 'POST',

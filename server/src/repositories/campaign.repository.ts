@@ -87,6 +87,18 @@ export class CampaignRepository {
     });
   }
 
+  async transitionStatus(
+    id: string,
+    expectedStatus: CampaignStatus,
+    data: Prisma.CampaignUpdateInput,
+  ): Promise<boolean> {
+    const result = await prisma.campaign.updateMany({
+      where: { id, status: expectedStatus },
+      data,
+    });
+    return result.count === 1;
+  }
+
   private async lockCampaign(tx: Prisma.TransactionClient, campaignId: string): Promise<void> {
     const rows = await tx.$queryRaw<Array<{ id: string }>>(
       Prisma.sql`SELECT "id" FROM "Campaign" WHERE "id" = ${campaignId} FOR UPDATE`,

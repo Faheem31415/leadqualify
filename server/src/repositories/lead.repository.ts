@@ -74,6 +74,43 @@ export class LeadRepository {
     });
   }
 
+  async findCompanyFitIds(campaignId: string, afterId: string | null, limit: number): Promise<string[]> {
+    const rows = await prisma.lead.findMany({
+      where: {
+        campaignId,
+        processingStatus: 'PREPROCESSED',
+        companyFitDecision: null,
+        ...(afterId ? { id: { gt: afterId } } : {}),
+      },
+      orderBy: { id: 'asc' },
+      take: limit,
+      select: { id: true },
+    });
+    return rows.map((row) => row.id);
+  }
+
+  async findCompanyFitByIds(campaignId: string, leadIds: string[]) {
+    if (leadIds.length === 0) return [];
+    const rows = await prisma.lead.findMany({
+      where: {
+        campaignId,
+        id: { in: leadIds },
+        processingStatus: 'PREPROCESSED',
+        companyFitDecision: null,
+      },
+      select: {
+        id: true,
+        companyName: true,
+        companyDescription: true,
+        industry: true,
+        employeeCount: true,
+        location: true,
+      },
+    });
+    const byId = new Map(rows.map((row) => [row.id, row]));
+    return leadIds.flatMap((id) => byId.get(id) ? [byId.get(id)!] : []);
+  }
+
   async findBatchForTitleFit(campaignId: string, afterId: string | null, limit: number) {
     return prisma.lead.findMany({
       where: {
@@ -92,6 +129,43 @@ export class LeadRepository {
         industry: true,
       },
     });
+  }
+
+  async findTitleFitIds(campaignId: string, afterId: string | null, limit: number): Promise<string[]> {
+    const rows = await prisma.lead.findMany({
+      where: {
+        campaignId,
+        processingStatus: 'COMPANY_FIT_PASSED',
+        companyFitDecision: 'fit',
+        titleFitDecision: null,
+        ...(afterId ? { id: { gt: afterId } } : {}),
+      },
+      orderBy: { id: 'asc' },
+      take: limit,
+      select: { id: true },
+    });
+    return rows.map((row) => row.id);
+  }
+
+  async findTitleFitByIds(campaignId: string, leadIds: string[]) {
+    if (leadIds.length === 0) return [];
+    const rows = await prisma.lead.findMany({
+      where: {
+        campaignId,
+        id: { in: leadIds },
+        processingStatus: 'COMPANY_FIT_PASSED',
+        companyFitDecision: 'fit',
+        titleFitDecision: null,
+      },
+      select: {
+        id: true,
+        jobTitle: true,
+        companyName: true,
+        industry: true,
+      },
+    });
+    const byId = new Map(rows.map((row) => [row.id, row]));
+    return leadIds.flatMap((id) => byId.get(id) ? [byId.get(id)!] : []);
   }
 
   async findBatchForPostProcessing(campaignId: string, afterId: string | null, limit: number) {

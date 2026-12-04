@@ -7,6 +7,11 @@ export interface StageJobPayload {
   stage: JobStage;
   batchNumber: number;
   cursor?: string | null;
+  /**
+   * Fixed lead assignments make an LLM batch safe to run independently of
+   * other batches from the same campaign. Coordinator jobs omit this field.
+   */
+  leadIds?: string[];
   exportId?: string;
 }
 

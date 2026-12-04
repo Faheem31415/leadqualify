@@ -283,6 +283,36 @@ describe('OpenAiCompatibleLlmService retry and validation', () => {
     expect(String(fetchMock.mock.calls[1]?.[0])).toContain('gemini.test');
   });
 
+  it('round-robins successful requests across configured providers', async () => {
+    env.LLM_PROVIDER = 'multi';
+    env.LLM_PROVIDER_ORDER = 'groq,gemini';
+    env.LLM_GROQ_API_KEY = 'groq-test-key';
+    env.LLM_GROQ_BASE_URL = 'https://groq.test/v1';
+    env.LLM_GROQ_MODEL = 'test-groq-model';
+    env.LLM_GEMINI_API_KEY = 'gemini-test-key';
+    env.LLM_GEMINI_BASE_URL = 'https://gemini.test/v1';
+    env.LLM_GEMINI_MODEL = 'test-gemini-model';
+
+    const response = () => new Response(JSON.stringify({
+      choices: [{ message: { content: JSON.stringify({
+        results: [{ leadId: 'lead_1', decision: 'fit', reason: 'Matches target profile' }],
+      }) } }],
+    }), { status: 200 });
+    const fetchMock = vi.fn().mockResolvedValueOnce(response()).mockResolvedValueOnce(response());
+    globalThis.fetch = fetchMock as typeof fetch;
+
+    const service = createLlmService();
+    const params = {
+      icpText: 'B2B SaaS', companyFitPrompt: 'Must be B2B SaaS',
+      leads: [{ leadId: 'lead_1', companyName: 'Acme', companyDescription: 'SaaS', industry: 'Software', employeeCount: '50', location: 'US' }],
+    };
+    await service.evaluateCompanyFitBatch(params);
+    await service.evaluateCompanyFitBatch(params);
+
+    expect(String(fetchMock.mock.calls[0]?.[0])).toContain('groq.test');
+    expect(String(fetchMock.mock.calls[1]?.[0])).toContain('gemini.test');
+  });
+
   it('does not resubmit requests to providers that return asynchronous responses', async () => {
     env.LLM_PROVIDER = 'multi';
     env.LLM_PROVIDER_ORDER = 'nvidia,gemini';

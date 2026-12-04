@@ -298,77 +298,90 @@ async function handleGeneratePromptsJob(job: Job<StageJobPayload>): Promise<void
   });
 }
 
-async function handleCompanyFitJob(job: Job<StageJobPayload>): Promise<void> {
-  const { campaignId, batchNumber, cursor } = job.data;
-  if (await shouldStopProcessing(campaignId)) return;
+async function scheduleLlmBatches(campaignId: string, stage: 'COMPANY_FIT' | 'TITLE_FIT'): Promise<void> {
+  const campaign = await campaignRepository.findById(campaignId);
+  if (!campaign || await shouldStopProcessing(campaignId)) return;
 
-  if (await jobRepository.isBatchCompleted(campaignId, 'COMPANY_FIT', batchNumber)) {
-    const completed = await jobRepository.findLastCompletedCheckpoint(campaignId, 'COMPANY_FIT');
-    if (completed && !(await shouldStopProcessing(campaignId))) {
-      await enqueueStageJob({
-        campaignId,
-        stage: 'COMPANY_FIT',
-        batchNumber: completed.batchNumber + 1,
-        cursor: completed.cursor,
-      });
-    }
+  await jobRepository.upsertJob({ campaignId, stage, batchNumber: 0, status: 'RUNNING', incrementAttempt: true });
+  let afterId: string | null = null;
+  let batchNumber = (await jobRepository.findHighestBatchNumber(campaignId, stage)) + 1;
+  let scheduled = 0;
+
+  while (!(await shouldStopProcessing(campaignId))) {
+    const leadIds: string[] = stage === 'COMPANY_FIT'
+      ? await leadRepository.findCompanyFitIds(campaignId, afterId, env.BATCH_SIZE_LLM)
+      : await leadRepository.findTitleFitIds(campaignId, afterId, env.BATCH_SIZE_LLM);
+    if (leadIds.length === 0) break;
+
+    const cursor: string = leadIds[leadIds.length - 1]!;
+    await jobRepository.upsertJob({ campaignId, stage, batchNumber, status: 'PENDING', cursor });
+    await enqueueStageJob({ campaignId, stage, batchNumber, cursor, leadIds });
+    afterId = cursor;
+    batchNumber += 1;
+    scheduled += 1;
+  }
+
+  await jobRepository.upsertJob({ campaignId, stage, batchNumber: 0, status: 'COMPLETED' });
+  await campaignRepository.update(campaignId, {
+    currentStage: stage,
+    totalBatches: scheduled,
+  });
+}
+
+async function maybeAdvanceCompanyFit(campaignId: string): Promise<void> {
+  if (await jobRepository.hasIncompleteBatches(campaignId, 'COMPANY_FIT')) return;
+  const campaign = await campaignRepository.findById(campaignId);
+  if (!campaign) return;
+  const advanced = await campaignRepository.transitionStatus(campaignId, 'COMPANY_FIT', {
+    status: 'TITLE_FIT', currentStage: 'TITLE_FIT', currentBatch: 0, totalBatches: 0,
+  });
+  if (!advanced) return;
+  await campaignRepository.logEvent({
+    campaignId, stage: 'COMPANY_FIT', eventType: 'STAGE_COMPLETED',
+    message: 'Completed company-fit qualification stage. Scheduling title-fit batches.',
+  });
+  await enqueueStageJob({ campaignId, stage: 'TITLE_FIT', batchNumber: 0 });
+}
+
+async function maybeAdvanceTitleFit(campaignId: string): Promise<void> {
+  if (await jobRepository.hasIncompleteBatches(campaignId, 'TITLE_FIT')) return;
+  const advanced = await campaignRepository.transitionStatus(campaignId, 'TITLE_FIT', {
+    status: 'POST_PROCESSING', currentStage: 'POST_PROCESSING', currentBatch: 0, totalBatches: 0,
+  });
+  if (!advanced) return;
+  await campaignRepository.logEvent({
+    campaignId, stage: 'TITLE_FIT', eventType: 'STAGE_COMPLETED',
+    message: 'Completed title-fit qualification stage. Starting deterministic data cleanup.',
+  });
+  await enqueueStageJob({ campaignId, stage: 'POST_PROCESSING', batchNumber: 1, cursor: null });
+}
+
+async function handleCompanyFitJob(job: Job<StageJobPayload>): Promise<void> {
+  const { campaignId, batchNumber, cursor, leadIds } = job.data;
+  if (await shouldStopProcessing(campaignId)) {
+    if (batchNumber > 0) await jobRepository.upsertJob({ campaignId, stage: 'COMPANY_FIT', batchNumber, status: 'CANCELLED' });
     return;
   }
+  if (batchNumber === 0) {
+    await scheduleLlmBatches(campaignId, 'COMPANY_FIT');
+    await maybeAdvanceCompanyFit(campaignId);
+    return;
+  }
+  if (await jobRepository.isBatchCompleted(campaignId, 'COMPANY_FIT', batchNumber)) return;
 
   const campaign = await campaignRepository.findById(campaignId);
-  if (!campaign || !campaign.companyFitPrompt) {
-    throw new Error('Campaign or companyFitPrompt missing');
-  }
-
-  await jobRepository.upsertJob({
-    campaignId,
-    stage: 'COMPANY_FIT',
-    batchNumber,
-    status: 'RUNNING',
-    cursor: cursor ?? null,
-    incrementAttempt: true,
-  });
-
-  const leads = await leadRepository.findBatchForCompanyFit(
-    campaignId,
-    cursor ?? null,
-    env.BATCH_SIZE_LLM,
-  );
+  if (!campaign || !campaign.companyFitPrompt) throw new Error('Campaign or companyFitPrompt missing');
+  await jobRepository.upsertJob({ campaignId, stage: 'COMPANY_FIT', batchNumber, status: 'RUNNING', cursor: cursor ?? null, incrementAttempt: true });
+  const leads = leadIds
+    ? await leadRepository.findCompanyFitByIds(campaignId, leadIds)
+    : await leadRepository.findBatchForCompanyFit(campaignId, cursor ?? null, env.BATCH_SIZE_LLM);
 
   if (leads.length === 0) {
-    await jobRepository.upsertJob({
-      campaignId,
-      stage: 'COMPANY_FIT',
-      batchNumber,
-      status: 'COMPLETED',
-      cursor: cursor ?? null,
+    await campaignRepository.persistStageBatch({
+      campaignId, stage: 'COMPANY_FIT', batchNumber, cursor: cursor ?? '', updates: [],
+      increments: { companyFitCount: 0, companyNoFitCount: 0 },
     });
-
-    const refreshed = await campaignRepository.findById(campaignId);
-    const totalTitleBatches = Math.max(1, Math.ceil((refreshed?.companyFitCount ?? 0) / env.BATCH_SIZE_LLM));
-
-    await campaignRepository.update(campaignId, {
-      status: 'TITLE_FIT',
-      currentStage: 'TITLE_FIT',
-      currentBatch: 0,
-      totalBatches: totalTitleBatches,
-    });
-
-    await campaignRepository.logEvent({
-      campaignId,
-      stage: 'COMPANY_FIT',
-      eventType: 'STAGE_COMPLETED',
-      message: 'Completed company-fit qualification stage. Starting title-fit stage.',
-    });
-
-    if (!(await shouldStopProcessing(campaignId))) {
-      await enqueueStageJob({
-        campaignId,
-        stage: 'TITLE_FIT',
-        batchNumber: 1,
-        cursor: null,
-      });
-    }
+    await maybeAdvanceCompanyFit(campaignId);
     return;
   }
 
@@ -428,90 +441,35 @@ async function handleCompanyFitJob(job: Job<StageJobPayload>): Promise<void> {
     },
   });
 
-  if (await shouldStopProcessing(campaignId)) return;
-
-  await enqueueStageJob({
-    campaignId,
-    stage: 'COMPANY_FIT',
-    batchNumber: batchNumber + 1,
-    cursor: nextCursor,
-  });
+  await maybeAdvanceCompanyFit(campaignId);
 }
 
 async function handleTitleFitJob(job: Job<StageJobPayload>): Promise<void> {
-  const { campaignId, batchNumber, cursor } = job.data;
-  if (await shouldStopProcessing(campaignId)) return;
-
-  if (await jobRepository.isBatchCompleted(campaignId, 'TITLE_FIT', batchNumber)) {
-    const completed = await jobRepository.findLastCompletedCheckpoint(campaignId, 'TITLE_FIT');
-    if (completed && !(await shouldStopProcessing(campaignId))) {
-      await enqueueStageJob({
-        campaignId,
-        stage: 'TITLE_FIT',
-        batchNumber: completed.batchNumber + 1,
-        cursor: completed.cursor,
-      });
-    }
+  const { campaignId, batchNumber, cursor, leadIds } = job.data;
+  if (await shouldStopProcessing(campaignId)) {
+    if (batchNumber > 0) await jobRepository.upsertJob({ campaignId, stage: 'TITLE_FIT', batchNumber, status: 'CANCELLED' });
     return;
   }
+  if (batchNumber === 0) {
+    await scheduleLlmBatches(campaignId, 'TITLE_FIT');
+    await maybeAdvanceTitleFit(campaignId);
+    return;
+  }
+  if (await jobRepository.isBatchCompleted(campaignId, 'TITLE_FIT', batchNumber)) return;
 
   const campaign = await campaignRepository.findById(campaignId);
-  if (!campaign || !campaign.titleFitPrompt) {
-    throw new Error('Campaign or titleFitPrompt missing');
-  }
-
-  await jobRepository.upsertJob({
-    campaignId,
-    stage: 'TITLE_FIT',
-    batchNumber,
-    status: 'RUNNING',
-    cursor: cursor ?? null,
-    incrementAttempt: true,
-  });
-
-  const leads = await leadRepository.findBatchForTitleFit(
-    campaignId,
-    cursor ?? null,
-    env.BATCH_SIZE_LLM,
-  );
+  if (!campaign || !campaign.titleFitPrompt) throw new Error('Campaign or titleFitPrompt missing');
+  await jobRepository.upsertJob({ campaignId, stage: 'TITLE_FIT', batchNumber, status: 'RUNNING', cursor: cursor ?? null, incrementAttempt: true });
+  const leads = leadIds
+    ? await leadRepository.findTitleFitByIds(campaignId, leadIds)
+    : await leadRepository.findBatchForTitleFit(campaignId, cursor ?? null, env.BATCH_SIZE_LLM);
 
   if (leads.length === 0) {
-    await jobRepository.upsertJob({
-      campaignId,
-      stage: 'TITLE_FIT',
-      batchNumber,
-      status: 'COMPLETED',
-      cursor: cursor ?? null,
+    await campaignRepository.persistStageBatch({
+      campaignId, stage: 'TITLE_FIT', batchNumber, cursor: cursor ?? '', updates: [],
+      increments: { titleFitCount: 0, titleNoFitCount: 0 },
     });
-
-    const refreshed = await campaignRepository.findById(campaignId);
-    const totalPostBatches = Math.max(
-      1,
-      Math.ceil((refreshed?.titleFitCount ?? 0) / env.BATCH_SIZE_POST_PROCESS),
-    );
-
-    await campaignRepository.update(campaignId, {
-      status: 'POST_PROCESSING',
-      currentStage: 'POST_PROCESSING',
-      currentBatch: 0,
-      totalBatches: totalPostBatches,
-    });
-
-    await campaignRepository.logEvent({
-      campaignId,
-      stage: 'TITLE_FIT',
-      eventType: 'STAGE_COMPLETED',
-      message: 'Completed title-fit qualification stage. Starting deterministic data cleanup.',
-    });
-
-    if (!(await shouldStopProcessing(campaignId))) {
-      await enqueueStageJob({
-        campaignId,
-        stage: 'POST_PROCESSING',
-        batchNumber: 1,
-        cursor: null,
-      });
-    }
+    await maybeAdvanceTitleFit(campaignId);
     return;
   }
 
@@ -569,14 +527,7 @@ async function handleTitleFitJob(job: Job<StageJobPayload>): Promise<void> {
     },
   });
 
-  if (await shouldStopProcessing(campaignId)) return;
-
-  await enqueueStageJob({
-    campaignId,
-    stage: 'TITLE_FIT',
-    batchNumber: batchNumber + 1,
-    cursor: nextCursor,
-  });
+  await maybeAdvanceTitleFit(campaignId);
 }
 
 async function handlePostProcessingJob(job: Job<StageJobPayload>): Promise<void> {
