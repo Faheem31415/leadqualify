@@ -72,6 +72,20 @@ async function shouldStopProcessing(campaignId: string): Promise<boolean> {
   return campaign.status === 'PAUSED' || campaign.status === 'CANCELLED';
 }
 
+/**
+ * Keep each queue job to one LLM request (or fewer after company deduplication).
+ * Previously a page could contain 1,000 leads and require ~40 LLM calls before
+ * any checkpoint/counter was committed, making the UI appear frozen.
+ *
+ * The cap also protects deployments whose .env still sets LLM_PAGE_SIZE or
+ * BATCH_SIZE_LLM=1000; a queue job will never wait on dozens of LLM calls.
+ */
+const MAX_LEADS_PER_QUALIFICATION_JOB = 25;
+
+export function getLlmJobPageSize(): number {
+  return Math.max(1, Math.min(env.LLM_PAGE_SIZE, env.BATCH_SIZE_LLM, MAX_LEADS_PER_QUALIFICATION_JOB));
+}
+
 async function handleJobFailure(job: Job<StageJobPayload> | undefined, err: Error): Promise<void> {
   if (!job) return;
   const { campaignId, stage, batchNumber } = job.data;
@@ -310,7 +324,7 @@ async function scheduleLlmBatches(campaignId: string, stage: 'COMPANY_FIT' | 'TI
   let afterId: string | null = null;
   let batchNumber = (await jobRepository.findHighestBatchNumber(campaignId, stage)) + 1;
   let scheduled = 0;
-  const pageSize = env.LLM_PAGE_SIZE;
+  const pageSize = getLlmJobPageSize();
 
   while (!(await shouldStopProcessing(campaignId))) {
     const leadIds: string[] = stage === 'COMPANY_FIT'
@@ -329,7 +343,20 @@ async function scheduleLlmBatches(campaignId: string, stage: 'COMPANY_FIT' | 'TI
   await jobRepository.upsertJob({ campaignId, stage, batchNumber: 0, status: 'COMPLETED' });
   await campaignRepository.update(campaignId, {
     currentStage: stage,
+    currentBatch: 0,
     totalBatches: scheduled,
+  });
+
+  logger.info(
+    { campaignId, stage, pageSize, scheduledBatches: scheduled },
+    'Scheduled bounded qualification batches',
+  );
+  await campaignRepository.logEvent({
+    campaignId,
+    stage,
+    eventType: 'BATCHES_SCHEDULED',
+    message: `Scheduled ${scheduled} ${stage.toLowerCase()} batches of up to ${pageSize} leads`,
+    metadata: { scheduledBatches: scheduled, pageSize },
   });
 }
 
@@ -362,6 +389,7 @@ async function maybeAdvanceTitleFit(campaignId: string): Promise<void> {
 }
 
 async function handleCompanyFitJob(job: Job<StageJobPayload>): Promise<void> {
+  const startedAt = Date.now();
   const { campaignId, batchNumber, cursor, leadIds } = job.data;
   if (await shouldStopProcessing(campaignId)) {
     if (batchNumber > 0) await jobRepository.upsertJob({ campaignId, stage: 'COMPANY_FIT', batchNumber, status: 'CANCELLED' });
@@ -379,16 +407,25 @@ async function handleCompanyFitJob(job: Job<StageJobPayload>): Promise<void> {
   await jobRepository.upsertJob({ campaignId, stage: 'COMPANY_FIT', batchNumber, status: 'RUNNING', cursor: cursor ?? null, incrementAttempt: true });
   const leads = leadIds
     ? await leadRepository.findCompanyFitByIds(campaignId, leadIds)
-    : await leadRepository.findBatchForCompanyFit(campaignId, cursor ?? null, env.LLM_PAGE_SIZE);
+    : await leadRepository.findBatchForCompanyFit(campaignId, cursor ?? null, getLlmJobPageSize());
 
   if (leads.length === 0) {
     await campaignRepository.persistStageBatch({
       campaignId, stage: 'COMPANY_FIT', batchNumber, cursor: cursor ?? '', updates: [],
       increments: { companyFitCount: 0, companyNoFitCount: 0 },
     });
+    logger.info(
+      { campaignId, batchNumber, assignedLeadCount: leadIds?.length ?? 0 },
+      'Company Fit batch contained no remaining eligible leads',
+    );
     await maybeAdvanceCompanyFit(campaignId);
     return;
   }
+
+  logger.info(
+    { campaignId, batchNumber, leadCount: leads.length, assignedLeadCount: leadIds?.length ?? leads.length },
+    'Starting Company Fit batch',
+  );
 
   const decisions = await llmService.evaluateCompanyFitBatch({
     icpText: campaign.extractedIcpText ?? '',
@@ -404,15 +441,16 @@ async function handleCompanyFitJob(job: Job<StageJobPayload>): Promise<void> {
   });
 
   const decisionMap = new Map(decisions.map((d) => [d.leadId, d]));
+  if (decisionMap.size !== leads.length || leads.some((lead) => !decisionMap.has(lead.id))) {
+    throw new Error(
+      `Qualification batch ${batchNumber} returned ${decisionMap.size} decisions for ${leads.length} leads; refusing to silently mark missing decisions as no-fit`,
+    );
+  }
   let fitCount = 0;
   let noFitCount = 0;
 
   const updates = leads.map((lead) => {
-    const res = decisionMap.get(lead.id) ?? {
-      leadId: lead.id,
-      decision: 'no_fit' as const,
-      reason: 'No decision returned for lead in LLM batch',
-    };
+    const res = decisionMap.get(lead.id)!;
     if (res.decision === 'fit') fitCount += 1;
     else noFitCount += 1;
 
@@ -446,6 +484,10 @@ async function handleCompanyFitJob(job: Job<StageJobPayload>): Promise<void> {
     },
   });
 
+  logger.info(
+    { campaignId, batchNumber, leadCount: leads.length, fitCount, noFitCount, elapsedMs: Date.now() - startedAt },
+    'Company Fit batch checkpoint committed',
+  );
   await maybeAdvanceCompanyFit(campaignId);
 }
 
@@ -467,7 +509,7 @@ async function handleTitleFitJob(job: Job<StageJobPayload>): Promise<void> {
   await jobRepository.upsertJob({ campaignId, stage: 'TITLE_FIT', batchNumber, status: 'RUNNING', cursor: cursor ?? null, incrementAttempt: true });
   const leads = leadIds
     ? await leadRepository.findTitleFitByIds(campaignId, leadIds)
-    : await leadRepository.findBatchForTitleFit(campaignId, cursor ?? null, env.LLM_PAGE_SIZE);
+    : await leadRepository.findBatchForTitleFit(campaignId, cursor ?? null, getLlmJobPageSize());
 
   if (leads.length === 0) {
     await campaignRepository.persistStageBatch({
@@ -490,15 +532,16 @@ async function handleTitleFitJob(job: Job<StageJobPayload>): Promise<void> {
   });
 
   const decisionMap = new Map(decisions.map((d) => [d.leadId, d]));
+  if (decisionMap.size !== leads.length || leads.some((lead) => !decisionMap.has(lead.id))) {
+    throw new Error(
+      `Qualification batch ${batchNumber} returned ${decisionMap.size} decisions for ${leads.length} leads; refusing to silently mark missing decisions as no-fit`,
+    );
+  }
   let fitCount = 0;
   let noFitCount = 0;
 
   const updates = leads.map((lead) => {
-    const res = decisionMap.get(lead.id) ?? {
-      leadId: lead.id,
-      decision: 'no_fit' as const,
-      reason: 'No decision returned for lead in LLM batch',
-    };
+    const res = decisionMap.get(lead.id)!;
     if (res.decision === 'fit') fitCount += 1;
     else noFitCount += 1;
 
@@ -791,6 +834,18 @@ export function startWorkers() {
   ];
 
   for (const worker of workers) {
+    worker.on('active', (job) => {
+      logger.info(
+        { queue: worker.name, jobId: job.id, ...job.data },
+        'Qualification queue job started',
+      );
+    });
+    worker.on('completed', (job) => {
+      logger.info(
+        { queue: worker.name, jobId: job.id, ...job.data },
+        'Qualification queue job completed',
+      );
+    });
     worker.on('failed', (job, err) => {
       void handleJobFailure(job, err);
     });

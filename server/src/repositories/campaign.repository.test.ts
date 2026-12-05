@@ -155,6 +155,7 @@ describe('replay-safe campaign stage and import batches', () => {
 
   it('updates stage leads with one bulk statement and rejects incomplete ownership matches', async () => {
     const tx = makeTransactionClient();
+    tx.lead.findMany.mockResolvedValueOnce([{ id: 'lead_1' }, { id: 'lead_2' }]);
     tx.$executeRaw.mockResolvedValueOnce(2);
     transactionMock.mockImplementation(async (callback: (tx: unknown) => unknown) => callback(tx));
 
@@ -174,6 +175,7 @@ describe('replay-safe campaign stage and import batches', () => {
     expect(tx.campaign.update).toHaveBeenCalledTimes(1);
 
     const incompleteTx = makeTransactionClient();
+    incompleteTx.lead.findMany.mockResolvedValueOnce([{ id: 'lead_1' }, { id: 'lead_2' }]);
     incompleteTx.$executeRaw.mockResolvedValueOnce(1);
     transactionMock.mockImplementation(async (callback: (tx: unknown) => unknown) => callback(incompleteTx));
 
@@ -191,4 +193,36 @@ describe('replay-safe campaign stage and import batches', () => {
     expect(incompleteTx.campaign.update).not.toHaveBeenCalled();
     expect(incompleteTx.campaignJob.upsert).not.toHaveBeenCalled();
   });
+
+  it('increments only counters for leads that have not already completed the stage', async () => {
+    const tx = makeTransactionClient();
+    // Another retried/overlapping batch already committed lead_1; only lead_2 is eligible.
+    tx.lead.findMany.mockResolvedValueOnce([{ id: 'lead_2' }]);
+    tx.$executeRaw.mockResolvedValueOnce(1);
+    transactionMock.mockImplementation(async (callback: (tx: unknown) => unknown) => callback(tx));
+
+    await campaignRepository.persistStageBatch({
+      campaignId: 'camp_1',
+      stage: 'COMPANY_FIT',
+      batchNumber: 8,
+      cursor: 'lead_2',
+      updates: [
+        { id: 'lead_1', decision: 'fit', reason: 'match', processingStatus: 'COMPANY_FIT_PASSED', dropReason: null },
+        { id: 'lead_2', decision: 'no_fit', reason: 'miss', processingStatus: 'COMPANY_FIT_REJECTED', dropReason: 'COMPANY_NO_FIT' },
+      ],
+      // Values supplied by the worker are intentionally ignored; repository derives
+      // counters from the rows it actually updates while holding the campaign lock.
+      increments: { companyFitCount: 1, companyNoFitCount: 1 },
+    });
+
+    expect(tx.campaign.update).toHaveBeenCalledTimes(1);
+    const campaignUpdate = tx.campaign.update.mock.calls[0]?.[0] as {
+      data: Record<string, unknown>;
+    };
+    expect(campaignUpdate.data).toMatchObject({
+      companyNoFitCount: { increment: 1 },
+    });
+    expect(campaignUpdate.data).not.toHaveProperty('companyFitCount');
+  });
+
 });

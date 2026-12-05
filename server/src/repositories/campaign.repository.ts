@@ -261,13 +261,64 @@ export class CampaignRepository {
       });
       if (existing?.status === 'COMPLETED') return false;
 
-      await this.updateStageLeads(tx, params);
+      // Different BullMQ job IDs can occasionally contain the same leads after
+      // a pause/resume or coordinator retry. The campaign row lock serializes
+      // checkpoint writes; only update leads that have not completed this stage.
+      // This prevents duplicate LLM work from incrementing funnel counters twice.
+      const requestedUpdates = params.updates;
+      const ids = requestedUpdates.map((update) => update.id);
+      const eligibleRows = ids.length === 0
+        ? []
+        : await tx.lead.findMany({
+            where: params.stage === 'COMPANY_FIT'
+              ? { campaignId: params.campaignId, id: { in: ids }, companyFitDecision: null }
+              : params.stage === 'TITLE_FIT'
+                ? {
+                    campaignId: params.campaignId,
+                    id: { in: ids },
+                    titleFitDecision: null,
+                    processingStatus: 'COMPANY_FIT_PASSED',
+                  }
+                : {
+                    campaignId: params.campaignId,
+                    id: { in: ids },
+                    processingStatus: 'TITLE_FIT_PASSED',
+                    isQualified: false,
+                    dropReason: null,
+                  },
+            select: { id: true },
+          });
+      const eligibleIds = new Set(eligibleRows.map((row) => row.id));
+      const effectiveUpdates = requestedUpdates.filter((update) => eligibleIds.has(update.id));
+      const effectiveParams = { ...params, updates: effectiveUpdates } as PersistStageBatchParams;
+      await this.updateStageLeads(tx, effectiveParams);
 
       const campaignData: Prisma.CampaignUpdateInput = {
         currentStage: params.stage,
         currentBatch: params.batchNumber,
       };
-      for (const [key, value] of Object.entries(params.increments)) {
+      let effectiveIncrements: StageCounters;
+      if (params.stage === 'COMPANY_FIT') {
+        const updates = effectiveUpdates as QualificationUpdate[];
+        effectiveIncrements = {
+          companyFitCount: updates.filter((update) => update.decision === 'fit').length,
+          companyNoFitCount: updates.filter((update) => update.decision === 'no_fit').length,
+        };
+      } else if (params.stage === 'TITLE_FIT') {
+        const updates = effectiveUpdates as QualificationUpdate[];
+        effectiveIncrements = {
+          titleFitCount: updates.filter((update) => update.decision === 'fit').length,
+          titleNoFitCount: updates.filter((update) => update.decision === 'no_fit').length,
+        };
+      } else {
+        const updates = effectiveUpdates as PostProcessingUpdate[];
+        effectiveIncrements = {
+          personalEmailDropCount: updates.filter((update) => update.dropReason === 'PERSONAL_EMAIL').length,
+          domainMismatchDropCount: updates.filter((update) => update.dropReason === 'DOMAIN_MISMATCH').length,
+          finalQualifiedCount: updates.filter((update) => update.isQualified).length,
+        };
+      }
+      for (const [key, value] of Object.entries(effectiveIncrements)) {
         if (typeof value === 'number' && value !== 0) {
           (campaignData as Record<string, unknown>)[key] = { increment: value };
         }

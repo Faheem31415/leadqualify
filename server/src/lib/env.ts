@@ -50,10 +50,15 @@ const envSchema = z.object({
   LLM_CLOUDFLARE_BASE_URL: z.string().default(''),
   LLM_CLOUDFLARE_MODEL: z.string().default('@cf/qwen/qwen3.8-27b'),
   WORKER_CONCURRENCY_LLM: z.coerce.number().int().min(1).default(12),
-  LLM_PAGE_SIZE: z.coerce.number().int().min(1).default(2000),
+  // Max leads assigned to one queue job. The worker also caps this to BATCH_SIZE_LLM
+  // so each successful LLM request can commit its own progress checkpoint.
+  LLM_PAGE_SIZE: z.coerce.number().int().min(1).default(25),
   LLM_CHUNK_CONCURRENCY: z.coerce.number().int().min(1).default(10),
   LLM_TIMEOUT_MS: z.coerce.number().int().min(1000).default(30000),
   LLM_MAX_WAIT_MS: z.coerce.number().int().min(1000).default(60000),
+  // Bound how long one LLM batch may remain stuck waiting for provider quotas/cooldowns.
+  // BullMQ retries the batch instead of leaving the campaign apparently frozen forever.
+  LLM_TOTAL_WAIT_MS: z.coerce.number().int().min(1000).default(90000),
   LLM_GROQ_RPM: z.coerce.number().int().default(30),
   LLM_GROQ_TPM: z.coerce.number().int().default(100000),
   LLM_GROQ_MAX_CONCURRENCY: z.coerce.number().int().default(10),
@@ -77,7 +82,8 @@ const envSchema = z.object({
   BATCH_SIZE_POST_PROCESS: z.coerce.number().int().min(1).default(2000),
 });
 
-export const env = envSchema.parse(process.env);
+export type AppEnv = z.infer<typeof envSchema>;
+export const env: AppEnv = envSchema.parse(process.env);
 
 if (env.AUTH_REQUIRED && env.JWT_SECRET.length < 32 && env.NODE_ENV !== 'test') {
   throw new Error('JWT_SECRET must contain at least 32 characters when AUTH_REQUIRED=true');
@@ -112,4 +118,3 @@ if (env.NODE_ENV === 'production') {
   }
   if (errors.length) throw new Error(`Unsafe production configuration: ${errors.join('; ')}`);
 }
-

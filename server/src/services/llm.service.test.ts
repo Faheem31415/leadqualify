@@ -261,6 +261,51 @@ describe('OpenAiCompatibleLlmService retry and validation', () => {
     expect(results).toHaveLength(5);
   });
 
+  it('does not deduplicate leads when company name and description are both missing', async () => {
+    env.LLM_PROVIDER = 'openai';
+    env.LLM_API_KEY = 'test-key-not-real';
+
+    let submittedBody = '';
+    const fetchMock = vi.fn().mockImplementation(async (_url: string, init?: RequestInit) => {
+      submittedBody = String(init?.body ?? '');
+      return new Response(
+        JSON.stringify({
+          choices: [{
+            message: {
+              content: JSON.stringify({
+                results: [
+                  { leadId: 'lead_unknown_1', decision: 'no_fit', reason: 'Insufficient company information' },
+                  { leadId: 'lead_unknown_2', decision: 'no_fit', reason: 'Insufficient company information' },
+                ],
+              }),
+            },
+          }],
+        }),
+        { status: 200 },
+      );
+    });
+    globalThis.fetch = fetchMock as typeof fetch;
+
+    const service = createLlmService();
+    const results = await service.evaluateCompanyFitBatch({
+      icpText: 'B2B SaaS',
+      companyFitPrompt: 'Assess B2B company fit',
+      leads: ['lead_unknown_1', 'lead_unknown_2'].map((leadId) => ({
+        leadId,
+        companyName: '',
+        companyDescription: '',
+        industry: '',
+        employeeCount: '',
+        location: '',
+      })),
+    });
+
+    expect(results).toHaveLength(2);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(submittedBody).toContain('lead_unknown_1');
+    expect(submittedBody).toContain('lead_unknown_2');
+  });
+
   it('falls back to the next provider when one hits a request limit', async () => {
     env.LLM_PROVIDER = 'multi';
     env.LLM_PROVIDER_ORDER = 'groq,gemini';

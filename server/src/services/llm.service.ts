@@ -325,9 +325,18 @@ export class OpenAiCompatibleLlmService implements LlmService {
   ): Promise<T> {
     const leadCount = options.leadCount ?? 0;
     const estTokens = estimateTokens(systemPrompt + userPrompt);
+    const waitStartedAt = Date.now();
     let waitingForProvider = false;
 
     while (true) {
+      const elapsedWaitMs = Date.now() - waitStartedAt;
+      if (elapsedWaitMs >= env.LLM_TOTAL_WAIT_MS) {
+        // Throw a normal Error so BullMQ can retry this batch with its configured backoff.
+        throw new Error(
+          `LLM provider wait budget exceeded (${env.LLM_TOTAL_WAIT_MS}ms) for ${operationName}; batch will be retried`,
+        );
+      }
+
       const enabledProviders = this.providers.filter((provider) => !this.disabledProviders.has(provider.id));
       if (enabledProviders.length === 0) {
         const reasons = [...this.disabledProviders.entries()]
@@ -367,7 +376,11 @@ export class OpenAiCompatibleLlmService implements LlmService {
             `No configured LLM provider can accept a request of ${estTokens} estimated tokens`,
           );
         }
-        const waitMs = Math.max(10, Math.min(nextProviderAvailability, env.LLM_MAX_WAIT_MS));
+        const remainingWaitBudget = Math.max(10, env.LLM_TOTAL_WAIT_MS - elapsedWaitMs);
+        const waitMs = Math.max(
+          10,
+          Math.min(nextProviderAvailability, env.LLM_MAX_WAIT_MS, remainingWaitBudget),
+        );
         if (!waitingForProvider) {
           logger.warn(
             { operationName, providerCount: sizeEligibleProviders.length, waitMs },
@@ -624,7 +637,20 @@ ${icpText.slice(0, 12000)}`;
     }>();
 
     for (const lead of params.leads) {
-      const key = `${(lead.companyName || '').toLowerCase().trim()}::${(lead.companyDescription || '').slice(0, 200).toLowerCase().trim()}`;
+      const normalizedCompanyFields = [
+        lead.companyName,
+        lead.companyDescription,
+        lead.industry,
+        lead.employeeCount,
+        lead.location,
+      ].map((value) => (value ?? '').trim().toLowerCase());
+      const hasCompanyIdentity = Boolean(normalizedCompanyFields[0] || normalizedCompanyFields[1]);
+      // If both name and description are absent, do not treat every blank record
+      // as the same company. Otherwise thousands of unrelated unknown companies
+      // would be collapsed into one LLM example and inherit one decision.
+      const key = hasCompanyIdentity
+        ? JSON.stringify(normalizedCompanyFields)
+        : `lead:${lead.leadId}`;
       const existing = companyGroups.get(key);
       if (existing) {
         existing.leadIds.push(lead.leadId);

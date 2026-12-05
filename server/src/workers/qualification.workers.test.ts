@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { ParsedLeadRow } from '../lib/csvStreamParser.js';
+import { env } from '../lib/env.js';
 
 const persistImportBatchMock = vi.hoisted(() => vi.fn());
 
@@ -13,7 +14,7 @@ vi.mock('../repositories/lead.repository.js', () => ({
   leadRepository: {},
 }));
 
-import { extractIcpPdfText, processImportBatchRows } from './qualification.workers.js';
+import { extractIcpPdfText, getLlmJobPageSize, processImportBatchRows } from './qualification.workers.js';
 
 describe('ICP PDF extraction validation', () => {
   it('rejects empty buffers', async () => {
@@ -94,5 +95,21 @@ describe('Import batch idempotency & crash recovery', () => {
       ]),
       '2',
     );
+  });
+});
+
+
+describe('LLM queue batch sizing', () => {
+  it('caps a stale large LLM_PAGE_SIZE to one provider request worth of leads', () => {
+    const previousPageSize = env.LLM_PAGE_SIZE;
+    const previousBatchSize = env.BATCH_SIZE_LLM;
+    try {
+      env.LLM_PAGE_SIZE = 1000;
+      env.BATCH_SIZE_LLM = 1000;
+      expect(getLlmJobPageSize()).toBe(25);
+    } finally {
+      env.LLM_PAGE_SIZE = previousPageSize;
+      env.BATCH_SIZE_LLM = previousBatchSize;
+    }
   });
 });
