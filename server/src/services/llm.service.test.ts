@@ -7,6 +7,7 @@ describe('OpenAiCompatibleLlmService retry and validation', () => {
   const originalProvider = env.LLM_PROVIDER;
   const originalKey = env.LLM_API_KEY;
   const originalLlmBatchSize = env.BATCH_SIZE_LLM;
+  const originalLlmRateLimitMax = env.LLM_RATE_LIMIT_MAX;
   const originalProviderSettings = {
     order: env.LLM_PROVIDER_ORDER,
     groqKey: env.LLM_GROQ_API_KEY,
@@ -26,6 +27,7 @@ describe('OpenAiCompatibleLlmService retry and validation', () => {
     env.LLM_PROVIDER = originalProvider;
     env.LLM_API_KEY = originalKey;
     env.BATCH_SIZE_LLM = originalLlmBatchSize;
+    env.LLM_RATE_LIMIT_MAX = originalLlmRateLimitMax;
     env.LLM_PROVIDER_ORDER = originalProviderSettings.order;
     env.LLM_GROQ_API_KEY = originalProviderSettings.groqKey;
     env.LLM_GROQ_BASE_URL = originalProviderSettings.groqBaseUrl;
@@ -112,6 +114,40 @@ describe('OpenAiCompatibleLlmService retry and validation', () => {
     const prompts = await resultPromise;
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(prompts.companyFitPrompt).toBe('Qualify target companies.');
+  });
+
+  it('waits for the configured request window instead of polling when its quota is exhausted', async () => {
+    env.LLM_PROVIDER = 'openai';
+    env.LLM_API_KEY = 'test-key-not-real';
+    env.LLM_RATE_LIMIT_MAX = 1;
+    vi.useFakeTimers();
+
+    const fetchMock = vi.fn().mockImplementation(
+      async () => new Response(
+        JSON.stringify({
+          choices: [{
+            message: {
+              content: JSON.stringify({
+                companyFitPrompt: 'Qualify target companies.',
+                titleFitPrompt: 'Qualify decision-makers.',
+              }),
+            },
+          }],
+        }),
+        { status: 200 },
+      ),
+    );
+    globalThis.fetch = fetchMock as typeof fetch;
+
+    const service = createLlmService();
+    await service.generateQualificationPrompts('B2B SaaS');
+    const waitingRequest = service.generateQualificationPrompts('B2B SaaS');
+    await vi.advanceTimersByTimeAsync(59_999);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(1);
+    await waitingRequest;
+    expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
   it('fails fast on 401 unauthorized without retrying', async () => {

@@ -66,6 +66,8 @@ type LlmProviderConfig = {
   contextTokens: number;
 };
 
+const PROVIDER_QUOTA_WINDOW_MS = 60_000;
+
 const defaultProviderOrder: ProviderId[] = ['groq', 'gemini', 'nvidia', 'cloudflare'];
 
 function getProviderConfigs(): LlmProviderConfig[] {
@@ -268,12 +270,50 @@ export class OpenAiCompatibleLlmService implements LlmService {
 
   private isWithinConfiguredQuota(provider: LlmProviderConfig, estimatedTokens: number): boolean {
     const now = Date.now();
-    const requests = (this.requestWindows.get(provider.id) ?? []).filter((at) => now - at < 60_000);
-    const tokenEvents = (this.tokenWindows.get(provider.id) ?? []).filter((event) => now - event.at < 60_000);
+    const requests = (this.requestWindows.get(provider.id) ?? [])
+      .filter((at) => now - at < PROVIDER_QUOTA_WINDOW_MS);
+    const tokenEvents = (this.tokenWindows.get(provider.id) ?? [])
+      .filter((event) => now - event.at < PROVIDER_QUOTA_WINDOW_MS);
     const usedTokens = tokenEvents.reduce((sum, event) => sum + event.tokens, 0);
     return requests.length < provider.rpm &&
       usedTokens + estimatedTokens <= provider.tpm &&
       (this.activeConcurrency.get(provider.id) ?? 0) < provider.maxConcurrency;
+  }
+
+  private getProviderAvailabilityWaitMs(
+    provider: LlmProviderConfig,
+    estimatedTokens: number,
+    now: number,
+  ): number {
+    const requests = (this.requestWindows.get(provider.id) ?? [])
+      .filter((at) => now - at < PROVIDER_QUOTA_WINDOW_MS);
+    const tokenEvents = (this.tokenWindows.get(provider.id) ?? [])
+      .filter((event) => now - event.at < PROVIDER_QUOTA_WINDOW_MS);
+    const usedTokens = tokenEvents.reduce((sum, event) => sum + event.tokens, 0);
+
+    const requestWaitMs = requests.length >= provider.rpm
+      ? Math.max(1, requests[0]! + PROVIDER_QUOTA_WINDOW_MS - now)
+      : 0;
+
+    let tokenWaitMs = 0;
+    if (usedTokens + estimatedTokens > provider.tpm) {
+      tokenWaitMs = Number.POSITIVE_INFINITY;
+      let remainingTokens = usedTokens;
+      for (const event of tokenEvents) {
+        remainingTokens -= event.tokens;
+        if (remainingTokens + estimatedTokens <= provider.tpm) {
+          tokenWaitMs = Math.max(1, event.at + PROVIDER_QUOTA_WINDOW_MS - now);
+          break;
+        }
+      }
+    }
+
+    const cooldownWaitMs = Math.max(0, (this.cooldownUntil.get(provider.id) ?? 0) - now);
+    const concurrencyWaitMs = (this.activeConcurrency.get(provider.id) ?? 0) >= provider.maxConcurrency
+      ? 250
+      : 0;
+
+    return Math.max(requestWaitMs, tokenWaitMs, cooldownWaitMs, concurrencyWaitMs);
   }
 
   private async chatJson<T>(
@@ -285,6 +325,7 @@ export class OpenAiCompatibleLlmService implements LlmService {
   ): Promise<T> {
     const leadCount = options.leadCount ?? 0;
     const estTokens = estimateTokens(systemPrompt + userPrompt);
+    let waitingForProvider = false;
 
     while (true) {
       const enabledProviders = this.providers.filter((provider) => !this.disabledProviders.has(provider.id));
@@ -298,11 +339,14 @@ export class OpenAiCompatibleLlmService implements LlmService {
       const sizeEligibleProviders = enabledProviders.filter(
         (provider) =>
           leadCount <= (this.maxLeadBatchByProvider.get(provider.id) ?? Number.POSITIVE_INFINITY) &&
-          estTokens <= provider.contextTokens,
+          estTokens <= provider.contextTokens &&
+          estTokens <= provider.tpm &&
+          provider.rpm > 0 &&
+          provider.maxConcurrency > 0,
       );
       if (sizeEligibleProviders.length === 0) {
         throw new LlmRequestTooLargeError(
-          `No configured LLM provider accepts a batch of ${leadCount} leads (${estTokens} tokens); the batch must be split smaller`,
+          `No configured LLM provider accepts a batch of ${leadCount} leads (${estTokens} tokens) within its context and TPM limits; the batch must be split smaller`,
         );
       }
 
@@ -313,17 +357,28 @@ export class OpenAiCompatibleLlmService implements LlmService {
           this.isWithinConfiguredQuota(provider, estTokens),
       );
       if (availableProviders.length === 0) {
-        const nextAvailableAt = Math.min(
-          ...sizeEligibleProviders.map((provider) => this.cooldownUntil.get(provider.id) ?? now),
+        const nextProviderAvailability = Math.min(
+          ...sizeEligibleProviders.map((provider) =>
+            this.getProviderAvailabilityWaitMs(provider, estTokens, now),
+          ),
         );
-        const waitMs = Math.max(10, Math.min(nextAvailableAt - now, env.LLM_MAX_WAIT_MS));
-        logger.warn(
-          { operationName, providerCount: sizeEligibleProviders.length, waitMs },
-          'All configured LLM providers are rate-limited or temporarily unavailable; keeping the job active',
-        );
+        if (!Number.isFinite(nextProviderAvailability)) {
+          throw new LlmNonRetryableError(
+            `No configured LLM provider can accept a request of ${estTokens} estimated tokens`,
+          );
+        }
+        const waitMs = Math.max(10, Math.min(nextProviderAvailability, env.LLM_MAX_WAIT_MS));
+        if (!waitingForProvider) {
+          logger.warn(
+            { operationName, providerCount: sizeEligibleProviders.length, waitMs },
+            'All configured LLM providers are rate-limited or temporarily unavailable; keeping the job active',
+          );
+          waitingForProvider = true;
+        }
         await sleep(waitMs);
         continue;
       }
+      waitingForProvider = false;
 
       let tooLargeCount = 0;
       let transientFailureCount = 0;
