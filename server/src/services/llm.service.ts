@@ -11,6 +11,11 @@ import {
   generatedPromptsSchema,
 } from '../validators/llm.schemas.js';
 
+export function estimateTokens(text: string): number {
+  if (!text) return 0;
+  return Math.ceil(text.length / 4);
+}
+
 function assertExactLeadCoverage(results: FitDecisionResult[], expectedLeadIds: string[]): void {
   const expected = new Set(expectedLeadIds);
   const received = new Set(results.map((result) => result.leadId));
@@ -34,14 +39,14 @@ export interface LlmService {
   }): Promise<FitDecisionResult[]>;
 }
 
-class LlmNonRetryableError extends Error {
+export class LlmNonRetryableError extends Error {
   constructor(message: string) {
     super(message);
     this.name = 'LlmNonRetryableError';
   }
 }
 
-class LlmRequestTooLargeError extends Error {
+export class LlmRequestTooLargeError extends Error {
   constructor(message: string) {
     super(message);
     this.name = 'LlmRequestTooLargeError';
@@ -55,6 +60,10 @@ type LlmProviderConfig = {
   apiKey: string;
   baseUrl: string;
   model: string;
+  rpm: number;
+  tpm: number;
+  maxConcurrency: number;
+  contextTokens: number;
 };
 
 const defaultProviderOrder: ProviderId[] = ['groq', 'gemini', 'nvidia', 'cloudflare'];
@@ -67,6 +76,10 @@ function getProviderConfigs(): LlmProviderConfig[] {
           apiKey: env.LLM_API_KEY,
           baseUrl: env.LLM_BASE_URL,
           model: env.LLM_MODEL,
+          rpm: env.LLM_RATE_LIMIT_MAX,
+          tpm: 1000000,
+          maxConcurrency: env.WORKER_CONCURRENCY_LLM,
+          contextTokens: 128000,
         }]
       : [];
   }
@@ -77,21 +90,37 @@ function getProviderConfigs(): LlmProviderConfig[] {
       apiKey: env.LLM_GROQ_API_KEY || (legacyGroq ? env.LLM_API_KEY : ''),
       baseUrl: env.LLM_GROQ_BASE_URL || (legacyGroq ? env.LLM_BASE_URL : 'https://api.groq.com/openai/v1'),
       model: env.LLM_GROQ_MODEL || (legacyGroq ? env.LLM_MODEL : 'openai/gpt-oss-120b'),
+      rpm: env.LLM_GROQ_RPM,
+      tpm: env.LLM_GROQ_TPM,
+      maxConcurrency: env.LLM_GROQ_MAX_CONCURRENCY,
+      contextTokens: env.LLM_GROQ_CONTEXT_TOKENS,
     },
     gemini: {
       apiKey: env.LLM_GEMINI_API_KEY,
       baseUrl: env.LLM_GEMINI_BASE_URL,
       model: env.LLM_GEMINI_MODEL,
+      rpm: env.LLM_GEMINI_RPM,
+      tpm: env.LLM_GEMINI_TPM,
+      maxConcurrency: env.LLM_GEMINI_MAX_CONCURRENCY,
+      contextTokens: env.LLM_GEMINI_CONTEXT_TOKENS,
     },
     nvidia: {
       apiKey: env.LLM_NVIDIA_API_KEY,
       baseUrl: env.LLM_NVIDIA_BASE_URL,
       model: env.LLM_NVIDIA_MODEL,
+      rpm: env.LLM_NVIDIA_RPM,
+      tpm: env.LLM_NVIDIA_TPM,
+      maxConcurrency: env.LLM_NVIDIA_MAX_CONCURRENCY,
+      contextTokens: env.LLM_NVIDIA_CONTEXT_TOKENS,
     },
     cloudflare: {
       apiKey: env.LLM_CLOUDFLARE_API_KEY,
       baseUrl: env.LLM_CLOUDFLARE_BASE_URL,
       model: env.LLM_CLOUDFLARE_MODEL,
+      rpm: env.LLM_CLOUDFLARE_RPM,
+      tpm: env.LLM_CLOUDFLARE_TPM,
+      maxConcurrency: env.LLM_CLOUDFLARE_MAX_CONCURRENCY,
+      contextTokens: env.LLM_CLOUDFLARE_CONTEXT_TOKENS,
     },
   };
   const order = env.LLM_PROVIDER_ORDER.trim()
@@ -123,7 +152,11 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-function parseRetryAfterMs(headers: Headers, responseBody = ''): number {
+function parseRetryAfterMs(headers?: Headers, responseBody = ''): number {
+  if (!headers || typeof headers.get !== 'function') {
+    return env.NODE_ENV === 'test' ? 10 : env.LLM_PROVIDER_COOLDOWN_MS;
+  }
+
   const retryAfter = headers.get('retry-after');
   if (retryAfter) {
     const seconds = Number(retryAfter);
@@ -183,13 +216,65 @@ function isTooLargeMessage(message: string): boolean {
     normalized.includes('input is too long');
 }
 
-class OpenAiCompatibleLlmService implements LlmService {
+export class OpenAiCompatibleLlmService implements LlmService {
   private readonly cooldownUntil = new Map<string, number>();
   private readonly disabledProviders = new Map<string, string>();
   private readonly maxLeadBatchByProvider = new Map<string, number>();
+  private readonly activeConcurrency = new Map<string, number>();
+  private readonly requestWindows = new Map<string, number[]>();
+  private readonly tokenWindows = new Map<string, Array<{ at: number; tokens: number }>>();
   private nextProviderIndex = 0;
 
+  public adaptiveBatchSize = env.BATCH_SIZE_LLM;
+  public adaptiveConcurrency = env.LLM_CHUNK_CONCURRENCY;
+
   constructor(private readonly providers: LlmProviderConfig[]) {}
+
+  private updateHeaderCapacity(providerId: string, headers?: Headers): void {
+    if (!headers || typeof headers.get !== 'function') return;
+    const remReq = headers.get('x-ratelimit-remaining-requests');
+    const remTok = headers.get('x-ratelimit-remaining-tokens');
+    if (remReq !== null && Number(remReq) <= 1) {
+      const delayMs = parseRetryAfterMs(headers);
+      this.cooldownUntil.set(providerId, Date.now() + delayMs);
+    } else if (remTok !== null && Number(remTok) <= 1000) {
+      const delayMs = parseRetryAfterMs(headers);
+      this.cooldownUntil.set(providerId, Date.now() + delayMs);
+    }
+  }
+
+  private adaptSuccess(latencyMs: number): void {
+    if (latencyMs < 2500) {
+      this.adaptiveBatchSize = Math.min(env.BATCH_SIZE_LLM * 2, this.adaptiveBatchSize + 1);
+      this.adaptiveConcurrency = Math.min(env.LLM_CHUNK_CONCURRENCY * 2, this.adaptiveConcurrency + 1);
+    }
+  }
+
+  private adaptFailure(): void {
+    this.adaptiveBatchSize = Math.max(1, Math.floor(this.adaptiveBatchSize * 0.5));
+    this.adaptiveConcurrency = Math.max(1, Math.floor(this.adaptiveConcurrency * 0.5));
+  }
+
+  private recordRequest(provider: LlmProviderConfig, tokens: number): void {
+    const now = Date.now();
+    const requests = (this.requestWindows.get(provider.id) ?? []).filter((at) => now - at < 60_000);
+    requests.push(now);
+    this.requestWindows.set(provider.id, requests);
+
+    const tokenEvents = (this.tokenWindows.get(provider.id) ?? []).filter((event) => now - event.at < 60_000);
+    tokenEvents.push({ at: now, tokens });
+    this.tokenWindows.set(provider.id, tokenEvents);
+  }
+
+  private isWithinConfiguredQuota(provider: LlmProviderConfig, estimatedTokens: number): boolean {
+    const now = Date.now();
+    const requests = (this.requestWindows.get(provider.id) ?? []).filter((at) => now - at < 60_000);
+    const tokenEvents = (this.tokenWindows.get(provider.id) ?? []).filter((event) => now - event.at < 60_000);
+    const usedTokens = tokenEvents.reduce((sum, event) => sum + event.tokens, 0);
+    return requests.length < provider.rpm &&
+      usedTokens + estimatedTokens <= provider.tpm &&
+      (this.activeConcurrency.get(provider.id) ?? 0) < provider.maxConcurrency;
+  }
 
   private async chatJson<T>(
     operationName: string,
@@ -199,6 +284,8 @@ class OpenAiCompatibleLlmService implements LlmService {
     options: { leadCount?: number; validate?: (value: T) => void } = {},
   ): Promise<T> {
     const leadCount = options.leadCount ?? 0;
+    const estTokens = estimateTokens(systemPrompt + userPrompt);
+
     while (true) {
       const enabledProviders = this.providers.filter((provider) => !this.disabledProviders.has(provider.id));
       if (enabledProviders.length === 0) {
@@ -209,23 +296,27 @@ class OpenAiCompatibleLlmService implements LlmService {
       }
 
       const sizeEligibleProviders = enabledProviders.filter(
-        (provider) => leadCount <= (this.maxLeadBatchByProvider.get(provider.id) ?? Number.POSITIVE_INFINITY),
+        (provider) =>
+          leadCount <= (this.maxLeadBatchByProvider.get(provider.id) ?? Number.POSITIVE_INFINITY) &&
+          estTokens <= provider.contextTokens,
       );
       if (sizeEligibleProviders.length === 0) {
         throw new LlmRequestTooLargeError(
-          `No configured LLM provider accepts a batch of ${leadCount} leads; the batch must be split smaller`,
+          `No configured LLM provider accepts a batch of ${leadCount} leads (${estTokens} tokens); the batch must be split smaller`,
         );
       }
 
       const now = Date.now();
       const availableProviders = sizeEligibleProviders.filter(
-        (provider) => (this.cooldownUntil.get(provider.id) ?? 0) <= now,
+        (provider) =>
+          (this.cooldownUntil.get(provider.id) ?? 0) <= now &&
+          this.isWithinConfiguredQuota(provider, estTokens),
       );
       if (availableProviders.length === 0) {
         const nextAvailableAt = Math.min(
           ...sizeEligibleProviders.map((provider) => this.cooldownUntil.get(provider.id) ?? now),
         );
-        const waitMs = Math.max(10, Math.min(nextAvailableAt - now, 60_000));
+        const waitMs = Math.max(10, Math.min(nextAvailableAt - now, env.LLM_MAX_WAIT_MS));
         logger.warn(
           { operationName, providerCount: sizeEligibleProviders.length, waitMs },
           'All configured LLM providers are rate-limited or temporarily unavailable; keeping the job active',
@@ -238,9 +329,6 @@ class OpenAiCompatibleLlmService implements LlmService {
       let transientFailureCount = 0;
       const permanentFailures: string[] = [];
 
-      // Start each new request at a different healthy provider. This keeps a
-      // multi-provider pool busy instead of using the first provider until it
-      // returns a 429, while retaining ordered failover within this request.
       const startIndex = this.nextProviderIndex % availableProviders.length;
       this.nextProviderIndex = (startIndex + 1) % availableProviders.length;
       const orderedProviders = [
@@ -249,10 +337,18 @@ class OpenAiCompatibleLlmService implements LlmService {
       ];
 
       for (const provider of orderedProviders) {
+        const currentActive = this.activeConcurrency.get(provider.id) ?? 0;
+        if (currentActive >= provider.maxConcurrency) {
+          continue;
+        }
+
+        this.activeConcurrency.set(provider.id, currentActive + 1);
+        this.recordRequest(provider, estTokens);
+        const startTime = Date.now();
         try {
           const response = await fetch(`${provider.baseUrl.replace(/\/+$/, '')}/chat/completions`, {
             method: 'POST',
-            signal: AbortSignal.timeout(60_000),
+            signal: AbortSignal.timeout(env.LLM_TIMEOUT_MS),
             headers: {
               'Content-Type': 'application/json',
               Authorization: `Bearer ${provider.apiKey}`,
@@ -268,6 +364,11 @@ class OpenAiCompatibleLlmService implements LlmService {
             }),
           });
 
+          if (!response) {
+            throw new Error('LLM provider returned no HTTP response');
+          }
+          this.updateHeaderCapacity(provider.id, response.headers);
+
           if (response.status === 202) {
             const reason = 'HTTP 202 asynchronous responses are not supported';
             this.disabledProviders.set(provider.id, reason);
@@ -280,6 +381,7 @@ class OpenAiCompatibleLlmService implements LlmService {
             const errorText = (await response.text()).slice(0, 1000);
             if (response.status === 413 || isTooLargeMessage(errorText)) {
               tooLargeCount += 1;
+              this.adaptFailure();
               if (leadCount > 0) {
                 this.maxLeadBatchByProvider.set(
                   provider.id,
@@ -301,6 +403,7 @@ class OpenAiCompatibleLlmService implements LlmService {
               const delayMs = parseRetryAfterMs(response.headers, errorText);
               this.cooldownUntil.set(provider.id, Date.now() + delayMs);
               transientFailureCount += 1;
+              this.adaptFailure();
               logger.warn({ operationName, provider: provider.id, status: response.status, delayMs }, 'LLM provider limited or temporarily unavailable; trying fallback');
               continue;
             }
@@ -340,7 +443,9 @@ class OpenAiCompatibleLlmService implements LlmService {
             continue;
           }
 
-          logger.debug({ operationName, provider: provider.id, model: provider.model }, 'LLM request completed');
+          const durationMs = Date.now() - startTime;
+          this.adaptSuccess(durationMs);
+          logger.debug({ operationName, provider: provider.id, model: provider.model, durationMs }, 'LLM request completed');
           return parsed;
         } catch (err) {
           if (err instanceof LlmNonRetryableError || err instanceof LlmRequestTooLargeError) {
@@ -350,7 +455,11 @@ class OpenAiCompatibleLlmService implements LlmService {
           const delayMs = env.NODE_ENV === 'test' ? 10 : 5000;
           this.cooldownUntil.set(provider.id, Date.now() + delayMs);
           transientFailureCount += 1;
+          this.adaptFailure();
           logger.warn({ operationName, provider: provider.id, error: reason, delayMs }, 'LLM provider request failed; trying fallback');
+        } finally {
+          const active = this.activeConcurrency.get(provider.id) ?? 1;
+          this.activeConcurrency.set(provider.id, Math.max(0, active - 1));
         }
       }
 
@@ -397,9 +506,11 @@ ${icpText.slice(0, 12000)}`;
     systemPrompt: string,
     leads: TLead[],
     buildUserPrompt: (chunk: TLead[]) => string,
-    chunkSize = 12,
+    chunkSize = env.BATCH_SIZE_LLM,
   ): Promise<FitDecisionResult[]> {
+    if (leads.length === 0) return [];
     const allResults: FitDecisionResult[] = [];
+
     const evaluateChunk = async (chunk: TLead[]): Promise<FitDecisionResult[]> => {
       try {
         const parsed = await this.chatJson(
@@ -427,10 +538,21 @@ ${icpText.slice(0, 12000)}`;
       }
     };
 
-    for (let i = 0; i < leads.length; i += chunkSize) {
-      const chunk = leads.slice(i, i + chunkSize);
-      allResults.push(...await evaluateChunk(chunk));
+    const chunks: TLead[][] = [];
+    const size = Math.max(1, Math.min(chunkSize, this.adaptiveBatchSize));
+    for (let i = 0; i < leads.length; i += size) {
+      chunks.push(leads.slice(i, i + size));
     }
+
+    const concurrency = Math.max(1, this.adaptiveConcurrency);
+    for (let i = 0; i < chunks.length; i += concurrency) {
+      const batch = chunks.slice(i, i + concurrency);
+      const batchResults = await Promise.all(batch.map((c) => evaluateChunk(c)));
+      for (const res of batchResults) {
+        allResults.push(...res);
+      }
+    }
+
     return allResults;
   }
 
@@ -439,24 +561,48 @@ ${icpText.slice(0, 12000)}`;
     companyFitPrompt: string;
     leads: CompanyFitLeadInput[];
   }): Promise<FitDecisionResult[]> {
+    if (params.leads.length === 0) return [];
+
+    const companyGroups = new Map<string, {
+      sample: CompanyFitLeadInput;
+      leadIds: string[];
+    }>();
+
+    for (const lead of params.leads) {
+      const key = `${(lead.companyName || '').toLowerCase().trim()}::${(lead.companyDescription || '').slice(0, 200).toLowerCase().trim()}`;
+      const existing = companyGroups.get(key);
+      if (existing) {
+        existing.leadIds.push(lead.leadId);
+      } else {
+        companyGroups.set(key, {
+          sample: lead,
+          leadIds: [lead.leadId],
+        });
+      }
+    }
+
+    const uniqueItems = Array.from(companyGroups.values());
+    const syntheticLeads = uniqueItems.map((item, idx) => {
+      const leadId = item.leadIds.length === 1 ? item.leadIds[0]! : `uniq_${idx}`;
+      return {
+        leadId,
+        ...(item.sample.companyName ? { companyName: item.sample.companyName } : {}),
+        ...(item.sample.companyDescription ? { companyDescription: item.sample.companyDescription.slice(0, 200) } : {}),
+        ...(item.sample.industry ? { industry: item.sample.industry } : {}),
+        ...(item.sample.employeeCount ? { employeeCount: item.sample.employeeCount } : {}),
+        ...(item.sample.location ? { location: item.sample.location } : {}),
+      };
+    });
+
     const systemPrompt = `You are a B2B lead qualification engine. Evaluate ONLY whether each company matches the ICP and company-fit criteria using the company fields provided (companyName, companyDescription, industry, employeeCount, location).
 Do NOT reject a company for missing contact or job-title information — job titles are evaluated separately in the next stage.
-Return strict JSON: { "results": [{ "leadId": string, "decision": "fit" | "no_fit", "reason": string }] }.
+Return strict JSON: { "results": [{ "leadId": string, "decision": "fit" | "no_fit", "reason": string }] }. Keep reason under 8 words.
 Every leadId in the input MUST appear exactly once in results.`;
 
-    const compactLeads = params.leads.map((lead) => ({
-      leadId: lead.leadId,
-      ...(lead.companyName ? { companyName: lead.companyName } : {}),
-      ...(lead.companyDescription ? { companyDescription: lead.companyDescription.slice(0, 200) } : {}),
-      ...(lead.industry ? { industry: lead.industry } : {}),
-      ...(lead.employeeCount ? { employeeCount: lead.employeeCount } : {}),
-      ...(lead.location ? { location: lead.location } : {}),
-    }));
-
-    return this.evaluateInChunks(
+    const uniqueDecisions = await this.evaluateInChunks(
       'evaluateCompanyFitBatch',
       systemPrompt,
-      compactLeads,
+      syntheticLeads,
       (chunk) =>
         JSON.stringify({
           icpSummary: params.icpText.slice(0, 500),
@@ -465,6 +611,30 @@ Every leadId in the input MUST appear exactly once in results.`;
         }),
       env.BATCH_SIZE_LLM,
     );
+
+    const decisionMap = new Map(uniqueDecisions.map((d) => [d.leadId, d]));
+    const results: FitDecisionResult[] = [];
+
+    for (let idx = 0; idx < uniqueItems.length; idx++) {
+      const item = uniqueItems[idx]!;
+      const uniqId = item.leadIds.length === 1 ? item.leadIds[0]! : `uniq_${idx}`;
+      const dec = decisionMap.get(uniqId) ?? {
+        leadId: uniqId,
+        decision: 'no_fit' as const,
+        reason: 'No decision returned for company fit',
+      };
+
+      for (const origLeadId of item.leadIds) {
+        results.push({
+          leadId: origLeadId,
+          decision: dec.decision,
+          reason: dec.reason,
+        });
+      }
+    }
+
+    assertExactLeadCoverage(results, params.leads.map((l) => l.leadId));
+    return results;
   }
 
   async evaluateTitleFitBatch(params: {
@@ -472,21 +642,45 @@ Every leadId in the input MUST appear exactly once in results.`;
     titleFitPrompt: string;
     leads: TitleFitLeadInput[];
   }): Promise<FitDecisionResult[]> {
+    if (params.leads.length === 0) return [];
+
+    const titleGroups = new Map<string, {
+      sample: TitleFitLeadInput;
+      leadIds: string[];
+    }>();
+
+    for (const lead of params.leads) {
+      const key = `${(lead.jobTitle || '').toLowerCase().trim()}::${(lead.industry || '').toLowerCase().trim()}`;
+      const existing = titleGroups.get(key);
+      if (existing) {
+        existing.leadIds.push(lead.leadId);
+      } else {
+        titleGroups.set(key, {
+          sample: lead,
+          leadIds: [lead.leadId],
+        });
+      }
+    }
+
+    const uniqueItems = Array.from(titleGroups.values());
+    const syntheticLeads = uniqueItems.map((item, idx) => {
+      const leadId = item.leadIds.length === 1 ? item.leadIds[0]! : `uniq_${idx}`;
+      return {
+        leadId,
+        ...(item.sample.jobTitle ? { jobTitle: item.sample.jobTitle } : {}),
+        ...(item.sample.companyName ? { companyName: item.sample.companyName } : {}),
+        ...(item.sample.industry ? { industry: item.sample.industry } : {}),
+      };
+    });
+
     const systemPrompt = `You are a B2B lead qualification engine. Evaluate each contact's job title against the ICP and title-fit prompt.
-Return strict JSON: { "results": [{ "leadId": string, "decision": "fit" | "no_fit", "reason": string }] }.
+Return strict JSON: { "results": [{ "leadId": string, "decision": "fit" | "no_fit", "reason": string }] }. Keep reason under 8 words.
 Every leadId in the input MUST appear exactly once in results.`;
 
-    const compactLeads = params.leads.map((lead) => ({
-      leadId: lead.leadId,
-      ...(lead.jobTitle ? { jobTitle: lead.jobTitle } : {}),
-      ...(lead.companyName ? { companyName: lead.companyName } : {}),
-      ...(lead.industry ? { industry: lead.industry } : {}),
-    }));
-
-    return this.evaluateInChunks(
+    const uniqueDecisions = await this.evaluateInChunks(
       'evaluateTitleFitBatch',
       systemPrompt,
-      compactLeads,
+      syntheticLeads,
       (chunk) =>
         JSON.stringify({
           icpSummary: params.icpText.slice(0, 400),
@@ -495,6 +689,30 @@ Every leadId in the input MUST appear exactly once in results.`;
         }),
       env.BATCH_SIZE_LLM,
     );
+
+    const decisionMap = new Map(uniqueDecisions.map((d) => [d.leadId, d]));
+    const results: FitDecisionResult[] = [];
+
+    for (let idx = 0; idx < uniqueItems.length; idx++) {
+      const item = uniqueItems[idx]!;
+      const uniqId = item.leadIds.length === 1 ? item.leadIds[0]! : `uniq_${idx}`;
+      const dec = decisionMap.get(uniqId) ?? {
+        leadId: uniqId,
+        decision: 'no_fit' as const,
+        reason: 'No decision returned for title fit',
+      };
+
+      for (const origLeadId of item.leadIds) {
+        results.push({
+          leadId: origLeadId,
+          decision: dec.decision,
+          reason: dec.reason,
+        });
+      }
+    }
+
+    assertExactLeadCoverage(results, params.leads.map((l) => l.leadId));
+    return results;
   }
 }
 
@@ -520,13 +738,13 @@ class MockLlmService implements LlmService {
         return {
           leadId: lead.leadId,
           decision: 'no_fit',
-          reason: `Company appears to be outside commercial B2B ICP (${matchedNoFit})`,
+          reason: `Outside B2B ICP (${matchedNoFit})`,
         };
       }
       return {
         leadId: lead.leadId,
         decision: 'fit',
-        reason: `Company "${lead.companyName || 'Unknown'}" aligns with target B2B ICP profile`,
+        reason: `Company "${lead.companyName || 'Unknown'}" matches ICP`,
       };
     });
   }
@@ -571,7 +789,7 @@ class MockLlmService implements LlmService {
         return {
           leadId: lead.leadId,
           decision: 'no_fit',
-          reason: `Title "${lead.jobTitle}" indicates non-decision-maker role (${rejected})`,
+          reason: `Non-decision maker (${rejected})`,
         };
       }
       const matched = fitKeywords.find((kw) => title.includes(kw));
@@ -579,13 +797,13 @@ class MockLlmService implements LlmService {
         return {
           leadId: lead.leadId,
           decision: 'fit',
-          reason: `Title "${lead.jobTitle}" matches buyer/champion persona (${matched})`,
+          reason: `Matches buyer persona (${matched})`,
         };
       }
       return {
         leadId: lead.leadId,
         decision: 'no_fit',
-        reason: `Title "${lead.jobTitle}" does not match target decision-maker seniority or function`,
+        reason: 'Does not match target seniority',
       };
     });
   }

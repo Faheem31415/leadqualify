@@ -200,6 +200,7 @@ async function handleImportJob(job: Job<StageJobPayload>): Promise<void> {
   const key = storageService.extractKeyFromUrl(campaign.csvFileUrl);
   const stream = await storageService.getObjectStream(key);
   let stoppedEarly = false;
+  const startTime = Date.now();
 
   const summary = await streamCsvInBatches(stream, env.BATCH_SIZE_IMPORT, async (batchRows, batchNumber) => {
     if (await shouldStopProcessing(campaignId)) {
@@ -232,11 +233,14 @@ async function handleImportJob(job: Job<StageJobPayload>): Promise<void> {
     throw new Error('The uploaded CSV file contains no lead rows.');
   }
 
+  const elapsedMs = Date.now() - startTime;
+  logger.info({ campaignId, totalRows: summary.totalRows, elapsedMs }, 'Import and preprocessing completed');
+
   await campaignRepository.logEvent({
     campaignId,
     stage: 'IMPORT',
     eventType: 'STAGE_COMPLETED',
-    message: 'Completed streaming CSV import and email preprocessing',
+    message: `Completed streaming CSV import and email preprocessing for ${summary.totalRows} leads in ${(elapsedMs / 1000).toFixed(2)}s`,
   });
 
   await enqueueStageJob({
@@ -306,11 +310,12 @@ async function scheduleLlmBatches(campaignId: string, stage: 'COMPANY_FIT' | 'TI
   let afterId: string | null = null;
   let batchNumber = (await jobRepository.findHighestBatchNumber(campaignId, stage)) + 1;
   let scheduled = 0;
+  const pageSize = env.LLM_PAGE_SIZE;
 
   while (!(await shouldStopProcessing(campaignId))) {
     const leadIds: string[] = stage === 'COMPANY_FIT'
-      ? await leadRepository.findCompanyFitIds(campaignId, afterId, env.BATCH_SIZE_LLM)
-      : await leadRepository.findTitleFitIds(campaignId, afterId, env.BATCH_SIZE_LLM);
+      ? await leadRepository.findCompanyFitIds(campaignId, afterId, pageSize)
+      : await leadRepository.findTitleFitIds(campaignId, afterId, pageSize);
     if (leadIds.length === 0) break;
 
     const cursor: string = leadIds[leadIds.length - 1]!;
@@ -374,7 +379,7 @@ async function handleCompanyFitJob(job: Job<StageJobPayload>): Promise<void> {
   await jobRepository.upsertJob({ campaignId, stage: 'COMPANY_FIT', batchNumber, status: 'RUNNING', cursor: cursor ?? null, incrementAttempt: true });
   const leads = leadIds
     ? await leadRepository.findCompanyFitByIds(campaignId, leadIds)
-    : await leadRepository.findBatchForCompanyFit(campaignId, cursor ?? null, env.BATCH_SIZE_LLM);
+    : await leadRepository.findBatchForCompanyFit(campaignId, cursor ?? null, env.LLM_PAGE_SIZE);
 
   if (leads.length === 0) {
     await campaignRepository.persistStageBatch({
@@ -462,7 +467,7 @@ async function handleTitleFitJob(job: Job<StageJobPayload>): Promise<void> {
   await jobRepository.upsertJob({ campaignId, stage: 'TITLE_FIT', batchNumber, status: 'RUNNING', cursor: cursor ?? null, incrementAttempt: true });
   const leads = leadIds
     ? await leadRepository.findTitleFitByIds(campaignId, leadIds)
-    : await leadRepository.findBatchForTitleFit(campaignId, cursor ?? null, env.BATCH_SIZE_LLM);
+    : await leadRepository.findBatchForTitleFit(campaignId, cursor ?? null, env.LLM_PAGE_SIZE);
 
   if (leads.length === 0) {
     await campaignRepository.persistStageBatch({
@@ -770,18 +775,10 @@ export function startWorkers() {
     new Worker<StageJobPayload>(QUEUE_NAMES.COMPANY_FIT, handleCompanyFitJob, {
       connection,
       concurrency: env.WORKER_CONCURRENCY_LLM,
-      limiter: {
-        max: env.LLM_RATE_LIMIT_MAX,
-        duration: env.LLM_RATE_LIMIT_DURATION_MS,
-      },
     }),
     new Worker<StageJobPayload>(QUEUE_NAMES.TITLE_FIT, handleTitleFitJob, {
       connection,
       concurrency: env.WORKER_CONCURRENCY_LLM,
-      limiter: {
-        max: env.LLM_RATE_LIMIT_MAX,
-        duration: env.LLM_RATE_LIMIT_DURATION_MS,
-      },
     }),
     new Worker<StageJobPayload>(QUEUE_NAMES.POST_PROCESSING, handlePostProcessingJob, {
       connection,

@@ -178,7 +178,7 @@ describe('OpenAiCompatibleLlmService retry and validation', () => {
     ).rejects.toThrow(/exactly one valid decision/i);
   });
 
-  it('uses the configured LLM batch size for request chunks', async () => {
+  it('uses the configured LLM batch size and deduplicates repeated companies', async () => {
     env.LLM_PROVIDER = 'openai';
     env.LLM_API_KEY = 'test-key-not-real';
     env.BATCH_SIZE_LLM = 2;
@@ -204,9 +204,7 @@ describe('OpenAiCompatibleLlmService retry and validation', () => {
       );
     const fetchMock = vi
       .fn()
-      .mockResolvedValueOnce(makeResponse(['lead_1', 'lead_2']))
-      .mockResolvedValueOnce(makeResponse(['lead_3', 'lead_4']))
-      .mockResolvedValueOnce(makeResponse(['lead_5']));
+      .mockResolvedValueOnce(makeResponse(['uniq_0']));
     globalThis.fetch = fetchMock as typeof fetch;
 
     const service = createLlmService();
@@ -223,7 +221,7 @@ describe('OpenAiCompatibleLlmService retry and validation', () => {
       })),
     });
 
-    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(results).toHaveLength(5);
   });
 
@@ -400,8 +398,8 @@ describe('OpenAiCompatibleLlmService retry and validation', () => {
       companyFitPrompt: 'Must be B2B SaaS',
       leads: ['lead_1', 'lead_2'].map((leadId) => ({
         leadId,
-        companyName: 'Acme',
-        companyDescription: 'SaaS',
+        companyName: leadId === 'lead_1' ? 'Acme One' : 'Acme Two',
+        companyDescription: leadId === 'lead_1' ? 'SaaS One' : 'SaaS Two',
         industry: 'Software',
         employeeCount: '50',
         location: 'US',

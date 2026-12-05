@@ -12,6 +12,7 @@
     "load:test": "tsx scripts/large-dataset-load-test.ts",
     "test": "vitest run",
     "test:watch": "vitest",
+    "benchmark:qualification": "tsx scripts/benchmark-qualification.ts",
     "prisma:generate": "prisma generate --schema=../prisma/schema.prisma",
     "prisma:migrate": "sh -c 'set -a && [ -f ../.env ] && . ../.env && set +a && prisma migrate dev --schema=../prisma/schema.prisma'",
     "prisma:seed": "tsx src/lib/seed.ts"
