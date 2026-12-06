@@ -11,9 +11,13 @@ export interface AuthUser {
   organizationId: string;
 }
 
+const ACCESS_TOKEN_KEY = 'leadqual_access_token';
+const REFRESH_TOKEN_KEY = 'leadqual_refresh_token';
+
 export function getAccessToken(): string | null {
   try {
-    return typeof window === 'undefined' ? null : window.sessionStorage.getItem('leadqual_access_token');
+    if (typeof window === 'undefined') return null;
+    return window.localStorage.getItem(ACCESS_TOKEN_KEY) ?? window.sessionStorage.getItem(ACCESS_TOKEN_KEY);
   } catch {
     return null;
   }
@@ -21,7 +25,8 @@ export function getAccessToken(): string | null {
 
 export function setAccessToken(token: string): void {
   try {
-    window.sessionStorage.setItem('leadqual_access_token', token);
+    window.localStorage.setItem(ACCESS_TOKEN_KEY, token);
+    window.sessionStorage.removeItem(ACCESS_TOKEN_KEY);
   } catch {
     // ignore storage errors
   }
@@ -29,7 +34,8 @@ export function setAccessToken(token: string): void {
 
 export function getRefreshToken(): string | null {
   try {
-    return typeof window === 'undefined' ? null : window.sessionStorage.getItem('leadqual_refresh_token');
+    if (typeof window === 'undefined') return null;
+    return window.localStorage.getItem(REFRESH_TOKEN_KEY) ?? window.sessionStorage.getItem(REFRESH_TOKEN_KEY);
   } catch {
     return null;
   }
@@ -37,7 +43,8 @@ export function getRefreshToken(): string | null {
 
 export function setRefreshToken(token: string): void {
   try {
-    window.sessionStorage.setItem('leadqual_refresh_token', token);
+    window.localStorage.setItem(REFRESH_TOKEN_KEY, token);
+    window.sessionStorage.removeItem(REFRESH_TOKEN_KEY);
   } catch {
     // ignore storage errors
   }
@@ -45,17 +52,55 @@ export function setRefreshToken(token: string): void {
 
 export function clearAccessToken(): void {
   try {
-    window.sessionStorage.removeItem('leadqual_access_token');
-    window.sessionStorage.removeItem('leadqual_refresh_token');
+    window.localStorage.removeItem(ACCESS_TOKEN_KEY);
+    window.localStorage.removeItem(REFRESH_TOKEN_KEY);
+    window.sessionStorage.removeItem(ACCESS_TOKEN_KEY);
+    window.sessionStorage.removeItem(REFRESH_TOKEN_KEY);
   } catch {
     // ignore storage errors
   }
 }
 
+let refreshInFlight: Promise<boolean> | null = null;
+
+async function refreshAccessToken(): Promise<boolean> {
+  if (refreshInFlight) {
+    return refreshInFlight;
+  }
+
+  refreshInFlight = (async () => {
+    const refreshToken = getRefreshToken();
+    if (!refreshToken) return false;
+
+    try {
+      const refreshResponse = await fetch(`${API_BASE}/auth/refresh`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ refreshToken }),
+      });
+      if (!refreshResponse.ok) {
+        return false;
+      }
+      const payload = (await refreshResponse.json()) as {
+        data: { token: string; refreshToken: string };
+      };
+      setAccessToken(payload.data.token);
+      setRefreshToken(payload.data.refreshToken);
+      return true;
+    } catch {
+      return false;
+    }
+  })().finally(() => {
+    refreshInFlight = null;
+  });
+
+  return refreshInFlight;
+}
+
 async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
-  const doRequest = async (): Promise<Response> => {
+  const doRequest = async (): Promise<{ response: Response; usedToken: string | null }> => {
     const token = getAccessToken();
-    return fetch(`${API_BASE}${url}`, {
+    const response = await fetch(`${API_BASE}${url}`, {
       headers: {
         'Content-Type': 'application/json',
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
@@ -63,31 +108,25 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
       },
       ...init,
     });
+    return { response, usedToken: token };
   };
 
-  let res = await doRequest();
+  let { response: res, usedToken } = await doRequest();
 
   if (res.status === 401 && url !== '/auth/refresh' && url !== '/auth/login' && url !== '/auth/register') {
-    const refreshToken = getRefreshToken();
-    if (refreshToken) {
-      const refreshResponse = await fetch(`${API_BASE}/auth/refresh`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ refreshToken }),
-      });
-      if (refreshResponse.ok) {
-        const payload = await refreshResponse.json() as {
-          data: { token: string; refreshToken: string };
-        };
-        setAccessToken(payload.data.token);
-        setRefreshToken(payload.data.refreshToken);
-        res = await doRequest();
-      }
+    const currentToken = getAccessToken();
+    if (currentToken && currentToken !== usedToken) {
+      ({ response: res, usedToken } = await doRequest());
+    } else if (await refreshAccessToken()) {
+      ({ response: res, usedToken } = await doRequest());
     }
   }
 
   if (res.status === 401 && typeof window !== 'undefined') {
-    window.dispatchEvent(new CustomEvent('leadqual:unauthorized'));
+    const currentToken = getAccessToken();
+    if (currentToken === usedToken) {
+      window.dispatchEvent(new CustomEvent('leadqual:unauthorized'));
+    }
   }
 
   if (!res.ok) {

@@ -1,14 +1,20 @@
 import { useQueryClient } from '@tanstack/react-query';
 import { BriefcaseBusiness, LayoutGrid, LogIn, LogOut, Settings } from 'lucide-react';
-import { useEffect, useState } from 'react';
-import { Link, Route, Routes, useLocation } from 'react-router-dom';
+import { useEffect, useRef, useState } from 'react';
+import { Link, Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { AuthModal } from '@/components/auth/AuthModal';
 import { Button } from '@/components/ui/button';
 import { CampaignDashboardPage } from '@/pages/CampaignDashboardPage';
 import { CampaignProcessingPage } from '@/pages/CampaignProcessingPage';
 import { CreateCampaignPage } from '@/pages/CreateCampaignPage';
 import { QualifiedLeadsPage } from '@/pages/QualifiedLeadsPage';
-import { authApi, clearAccessToken, getAccessToken, type AuthUser } from '@/services/api';
+import {
+  authApi,
+  clearAccessToken,
+  getAccessToken,
+  getRefreshToken,
+  type AuthUser,
+} from '@/services/api';
 
 export function AppRouter() {
   const queryClient = useQueryClient();
@@ -16,6 +22,8 @@ export function AppRouter() {
   const [user, setUser] = useState<AuthUser | null>(null);
   const [authRequired, setAuthRequired] = useState(false);
   const [authModalOpen, setAuthModalOpen] = useState(false);
+  const authRequiredRef = useRef(authRequired);
+  authRequiredRef.current = authRequired;
   const campaignsActive =
     location.pathname === '/' || location.pathname.startsWith('/campaigns');
 
@@ -42,12 +50,35 @@ export function AppRouter() {
       setAuthRequired(true);
       setAuthModalOpen(true);
     };
+    const onStorage = (event: StorageEvent) => {
+      if (event.key !== 'leadqual_access_token') return;
+      if (!event.newValue) {
+        setUser(null);
+        if (authRequiredRef.current) {
+          setAuthModalOpen(true);
+        }
+        void queryClient.invalidateQueries();
+      } else {
+        authApi
+          .me()
+          .then((res) => {
+            if (!active) return;
+            setUser(res.data.user);
+            setAuthRequired(res.data.authRequired);
+            setAuthModalOpen(false);
+            void queryClient.invalidateQueries();
+          })
+          .catch(() => {});
+      }
+    };
     window.addEventListener('leadqual:unauthorized', onUnauthorized);
+    window.addEventListener('storage', onStorage);
     return () => {
       active = false;
       window.removeEventListener('leadqual:unauthorized', onUnauthorized);
+      window.removeEventListener('storage', onStorage);
     };
-  }, []);
+  }, [queryClient]);
 
   const handleAuthenticated = (authedUser: AuthUser) => {
     setUser(authedUser);
@@ -56,6 +87,10 @@ export function AppRouter() {
   };
 
   const handleSignOut = () => {
+    const refreshToken = getRefreshToken();
+    if (refreshToken) {
+      void authApi.logout(refreshToken).catch(() => {});
+    }
     clearAccessToken();
     setUser(null);
     void queryClient.invalidateQueries();
@@ -178,6 +213,7 @@ export function AppRouter() {
             <Route path="/campaigns/new" element={<CreateCampaignPage />} />
             <Route path="/campaigns/:campaignId" element={<CampaignProcessingPage />} />
             <Route path="/campaigns/:campaignId/results" element={<QualifiedLeadsPage />} />
+            <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>
         </main>
         </div>

@@ -2,24 +2,14 @@ import crypto from 'node:crypto';
 import type { Request, Response } from 'express';
 import type { User } from '@prisma/client';
 import { env } from '../lib/env.js';
-import { AppError, ConflictError, UnauthorizedError } from '../lib/errors.js';
-import { hashPassword, signHs256Jwt, verifyPassword } from '../middleware/auth.js';
+import { ConflictError, UnauthorizedError } from '../lib/errors.js';
+import { getJwtSigningSecret, hashPassword, signHs256Jwt, verifyPassword } from '../middleware/auth.js';
 import { userRepository } from '../repositories/user.repository.js';
 import { logger } from '../lib/logger.js';
 
-function getSigningSecret(): string {
-  if (env.JWT_SECRET.length >= 32) {
-    return env.JWT_SECRET;
-  }
-  if (env.NODE_ENV === 'production' || env.AUTH_REQUIRED) {
-    throw new AppError(500, 'AUTH_MISCONFIGURED', 'JWT_SECRET is not configured');
-  }
-  return 'local-dev-only-jwt-secret-not-for-production';
-}
-
 export class AuthController {
   private async issueSession(user: User) {
-    const secret = getSigningSecret();
+    const secret = getJwtSigningSecret();
     const sid = crypto.randomUUID();
     const refreshToken = crypto.randomBytes(48).toString('base64url');
     const refreshHash = crypto.createHash('sha256').update(refreshToken).digest('hex');

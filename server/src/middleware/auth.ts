@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import type { NextFunction, Request, Response } from 'express';
 import { env } from '../lib/env.js';
-import { UnauthorizedError } from '../lib/errors.js';
+import { AppError, UnauthorizedError } from '../lib/errors.js';
 import { userRepository } from '../repositories/user.repository.js';
 
 export interface AuthenticatedUser {
@@ -93,18 +93,34 @@ export function verifyPassword(password: string, storedHash: string): boolean {
   return crypto.timingSafeEqual(expectedBuf, derivedBuf);
 }
 
+export function getJwtSigningSecret(): string {
+  if (env.JWT_SECRET.length >= 32) {
+    return env.JWT_SECRET;
+  }
+  if (env.NODE_ENV === 'production' || env.AUTH_REQUIRED) {
+    throw new AppError(500, 'AUTH_MISCONFIGURED', 'JWT_SECRET is not configured');
+  }
+  return 'local-dev-only-jwt-secret-not-for-production';
+}
+
 /**
  * Authentication-ready middleware.
  * When AUTH_REQUIRED=true, enforces a valid HS256 JWT signed with JWT_SECRET.
  * In local/dev mode (AUTH_REQUIRED=false), attaches a default workspace context
- * while still validating Bearer tokens if JWT_SECRET is configured.
+ * while still validating Bearer tokens using the same signing secret.
  */
 export async function authMiddleware(req: Request, _res: Response, next: NextFunction): Promise<void> {
   const authHeader = req.headers.authorization;
   const token = authHeader?.startsWith('Bearer ') ? authHeader.slice(7).trim() : null;
 
-  if (token && env.JWT_SECRET) {
-    const claims = verifyHs256Jwt(token, env.JWT_SECRET);
+  if (token) {
+    let secret: string;
+    try {
+      secret = getJwtSigningSecret();
+    } catch (err) {
+      return next(err);
+    }
+    const claims = verifyHs256Jwt(token, secret);
     if (!claims) {
       return next(new UnauthorizedError('Invalid or expired authentication token'));
     }

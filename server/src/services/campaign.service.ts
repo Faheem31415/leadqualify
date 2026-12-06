@@ -348,6 +348,9 @@ export class CampaignService {
     const updated = await campaignRepository.update(campaignId, {
       status: 'CANCELLED',
     });
+    if (campaign.currentStage === 'COMPANY_FIT' || campaign.currentStage === 'TITLE_FIT') {
+      await jobRepository.cancelPendingBatches(campaignId, campaign.currentStage);
+    }
 
     await campaignRepository.logEvent({
       campaignId,
