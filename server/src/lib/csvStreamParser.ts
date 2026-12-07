@@ -43,6 +43,22 @@ function pickField(row: Record<string, string>, candidates: string[]): string | 
   return null;
 }
 
+const EMAIL_VALUE_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+const EMAIL_HEADER_EXCLUDED = [
+  'status',
+  'verified',
+  'verification',
+  'confidence',
+  'type',
+  'score',
+  'bounce',
+  'domain',
+  'source',
+  'mailing',
+  'voicemail',
+  'snailmail',
+];
+
 function pickEmailField(row: Record<string, string>): string | null {
   const direct = pickField(row, [
     'email',
@@ -61,17 +77,37 @@ function pickEmailField(row: Record<string, string>): string | null {
     'emails',
     'mail',
     'email_id',
+    'business_mail',
+    'work_mail',
+    'corporate_mail',
+    'contact_mail',
+    'lead_mail',
+    'person_mail',
+    'primary_mail',
+    'direct_mail',
+    'mail_address',
   ]);
   if (direct) return direct;
 
-  const excludedSuffixes = ['status', 'verified', 'verification', 'confidence', 'type', 'score', 'bounce', 'domain', 'source'];
+  // Dynamic header fallback: any column mentioning "email" or "mail" (excluding metadata/mailing-address)
   for (const [key, val] of Object.entries(row)) {
     const normalizedKey = key.trim().toLowerCase().replace(/[\s_-]+/g, '');
-    if (!normalizedKey.includes('email')) continue;
-    if (excludedSuffixes.some((suffix) => normalizedKey.includes(suffix))) continue;
+    if (!normalizedKey.includes('email') && !normalizedKey.includes('mail')) continue;
+    if (EMAIL_HEADER_EXCLUDED.some((suffix) => normalizedKey.includes(suffix))) continue;
     const trimmed = val?.trim();
     if (trimmed) return trimmed;
   }
+
+  // Dynamic value fallback: scan row values for an email address regardless of column name
+  for (const [key, val] of Object.entries(row)) {
+    const normalizedKey = key.trim().toLowerCase().replace(/[\s_-]+/g, '');
+    if (EMAIL_HEADER_EXCLUDED.some((suffix) => normalizedKey.includes(suffix))) continue;
+    const trimmed = val?.trim();
+    if (trimmed && EMAIL_VALUE_REGEX.test(trimmed)) {
+      return trimmed;
+    }
+  }
+
   return null;
 }
 

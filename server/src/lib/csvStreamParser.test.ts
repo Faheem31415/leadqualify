@@ -46,6 +46,24 @@ describe('CSV streaming parser', () => {
     expect(rows[1]?.email).toBe('bob@globex.io');
   });
 
+  it('dynamically detects emails from arbitrary column names like Business Mail or Contact Info', async () => {
+    const csvContent = [
+      'Full Name,Business Mail,Contact Info,Mailing Address,Company',
+      'Alice Smith,alice@acme.com,,123 Main St,Acme Inc',
+      'Bob Jones,,bob@globex.io,456 Oak Ave,Globex LLC',
+    ].join('\n');
+
+    const batches: ParsedLeadRow[][] = [];
+    await streamCsvInBatches(Readable.from([csvContent]), 10, async (rows) => {
+      batches.push(rows);
+    });
+
+    const rows = batches.flat();
+    expect(rows).toHaveLength(2);
+    expect(rows[0]?.email).toBe('alice@acme.com');
+    expect(rows[1]?.email).toBe('bob@globex.io');
+  });
+
   it('flushes malformed rows in configured-size batches and preserves their row numbers', async () => {
     const records = Array.from({ length: 1_003 }, (_, index) =>
       `Lead ${index},lead${index}@example.com,extra`,
