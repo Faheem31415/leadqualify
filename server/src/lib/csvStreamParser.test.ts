@@ -64,6 +64,24 @@ describe('CSV streaming parser', () => {
     expect(rows[1]?.email).toBe('bob@globex.io');
   });
 
+  it('skips non-email placeholder or metadata values like Email Provider when another column has the real email', async () => {
+    const csvContent = [
+      'Full Name,Email,Email Provider,Work Mail',
+      'Alice Smith,N/A,Google,alice@acme.com',
+      'Bob Jones,not-an-email,Microsoft,',
+    ].join('\n');
+
+    const batches: ParsedLeadRow[][] = [];
+    await streamCsvInBatches(Readable.from([csvContent]), 10, async (rows) => {
+      batches.push(rows);
+    });
+
+    const rows = batches.flat();
+    expect(rows).toHaveLength(2);
+    expect(rows[0]?.email).toBe('alice@acme.com');
+    expect(rows[1]?.email).toBe('not-an-email');
+  });
+
   it('flushes malformed rows in configured-size batches and preserves their row numbers', async () => {
     const records = Array.from({ length: 1_003 }, (_, index) =>
       `Lead ${index},lead${index}@example.com,extra`,

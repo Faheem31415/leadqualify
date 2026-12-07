@@ -43,6 +43,34 @@ function pickField(row: Record<string, string>, candidates: string[]): string | 
   return null;
 }
 
+const EMAIL_HEADER_CANDIDATES = [
+  'email',
+  'email_address',
+  'work_email',
+  'business_email',
+  'corporate_email',
+  'contact_email',
+  'lead_email',
+  'person_email',
+  'primary_email',
+  'direct_email',
+  'e-mail',
+  'e-mail_address',
+  'email_1',
+  'emails',
+  'mail',
+  'email_id',
+  'business_mail',
+  'work_mail',
+  'corporate_mail',
+  'contact_mail',
+  'lead_mail',
+  'person_mail',
+  'primary_mail',
+  'direct_mail',
+  'mail_address',
+];
+
 const EMAIL_VALUE_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 const EMAIL_HEADER_EXCLUDED = [
   'status',
@@ -57,48 +85,58 @@ const EMAIL_HEADER_EXCLUDED = [
   'mailing',
   'voicemail',
   'snailmail',
+  'provider',
+  'format',
+  'pattern',
+  'result',
+  'state',
+  'valid',
+  'catchall',
+  'deliverable',
+  'flag',
+  'host',
+  'server',
+  'mx',
+  'sent',
+  'open',
+  'click',
+  'unsubscribe',
 ];
 
-function pickEmailField(row: Record<string, string>): string | null {
-  const direct = pickField(row, [
-    'email',
-    'email_address',
-    'work_email',
-    'business_email',
-    'corporate_email',
-    'contact_email',
-    'lead_email',
-    'person_email',
-    'primary_email',
-    'direct_email',
-    'e-mail',
-    'e-mail_address',
-    'email_1',
-    'emails',
-    'mail',
-    'email_id',
-    'business_mail',
-    'work_mail',
-    'corporate_mail',
-    'contact_mail',
-    'lead_mail',
-    'person_mail',
-    'primary_mail',
-    'direct_mail',
-    'mail_address',
-  ]);
-  if (direct) return direct;
+function findMatchingHeaders(row: Record<string, string>, candidates: string[]): string[] {
+  const entries = Object.keys(row);
+  const matched: string[] = [];
+  for (const candidate of candidates) {
+    const normalizedCandidate = candidate.toLowerCase().replace(/[\s_-]+/g, '');
+    for (const key of entries) {
+      const normalizedKey = key.trim().toLowerCase().replace(/[\s_-]+/g, '');
+      if (normalizedKey === normalizedCandidate && !matched.includes(key)) {
+        matched.push(key);
+      }
+    }
+  }
+  return matched;
+}
 
-  // Dynamic header fallback: any column mentioning "email" or "mail" (excluding metadata/mailing-address)
+function pickEmailField(row: Record<string, string>): string | null {
+  const candidateKeys = findMatchingHeaders(row, EMAIL_HEADER_CANDIDATES);
+
+  // 1. Prefer an email-shaped value from known email headers
+  for (const key of candidateKeys) {
+    const trimmed = row[key]?.trim();
+    if (trimmed && EMAIL_VALUE_REGEX.test(trimmed)) return trimmed;
+  }
+
+  // 2. Prefer an email-shaped value from any header mentioning "email" or "mail" (excluding metadata)
   for (const [key, val] of Object.entries(row)) {
     const normalizedKey = key.trim().toLowerCase().replace(/[\s_-]+/g, '');
     if (!normalizedKey.includes('email') && !normalizedKey.includes('mail')) continue;
     if (EMAIL_HEADER_EXCLUDED.some((suffix) => normalizedKey.includes(suffix))) continue;
     const trimmed = val?.trim();
-    if (trimmed) return trimmed;
+    if (trimmed && EMAIL_VALUE_REGEX.test(trimmed)) return trimmed;
   }
 
-  // Dynamic value fallback: scan row values for an email address regardless of column name
+  // 3. Dynamic value fallback: scan any non-excluded cell in the row for an email address
   for (const [key, val] of Object.entries(row)) {
     const normalizedKey = key.trim().toLowerCase().replace(/[\s_-]+/g, '');
     if (EMAIL_HEADER_EXCLUDED.some((suffix) => normalizedKey.includes(suffix))) continue;
@@ -106,6 +144,12 @@ function pickEmailField(row: Record<string, string>): string | null {
     if (trimmed && EMAIL_VALUE_REGEX.test(trimmed)) {
       return trimmed;
     }
+  }
+
+  // 4. Fallback to raw non-empty value from known email headers (e.g. genuinely malformed email)
+  for (const key of candidateKeys) {
+    const trimmed = row[key]?.trim();
+    if (trimmed) return trimmed;
   }
 
   return null;
