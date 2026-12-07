@@ -149,6 +149,8 @@ export async function processImportBatchRows(
   malformedEmailCount: number;
   duplicateEmailCount: number;
   csvParseErrorCount: number;
+  personalEmailDropCount: number;
+  domainMismatchDropCount: number;
   remainingCount: number;
 }> {
   const toInsert: Prisma.LeadCreateManyInput[] = rows.map((row) => {
@@ -156,6 +158,8 @@ export async function processImportBatchRows(
     let dropReason: DropReason | null = null;
     let normalizedEmail: string | null = null;
     let emailDomain: string | null = null;
+    const companyDomain = extractDomainFromUrlOrDomain(row.companyDomain);
+    const normalizedCompanyName = row.companyName ? cleanCompanyName(row.companyName) : null;
 
     if (row.parseError) {
       processingStatus = 'DROPPED';
@@ -168,6 +172,20 @@ export async function processImportBatchRows(
       } else {
         normalizedEmail = emailCheck.normalizedEmail;
         emailDomain = emailCheck.emailDomain;
+
+        if (isPersonalEmail(emailDomain, companyDomain)) {
+          processingStatus = 'DROPPED';
+          dropReason = 'PERSONAL_EMAIL';
+        } else if (
+          !doesEmailDomainMatchCompany({
+            emailDomain,
+            companyDomain,
+            companyName: normalizedCompanyName || row.companyName,
+          })
+        ) {
+          processingStatus = 'DROPPED';
+          dropReason = 'DOMAIN_MISMATCH';
+        }
       }
     }
 
@@ -183,8 +201,8 @@ export async function processImportBatchRows(
       normalizedEmail,
       emailDomain,
       companyName: row.companyName,
-      normalizedCompanyName: row.companyName ? cleanCompanyName(row.companyName) : null,
-      companyDomain: extractDomainFromUrlOrDomain(row.companyDomain),
+      normalizedCompanyName,
+      companyDomain,
       jobTitle: row.jobTitle,
       companyDescription: row.companyDescription,
       industry: row.industry,
@@ -710,7 +728,7 @@ async function handlePostProcessingJob(job: Job<StageJobPayload>): Promise<void>
 }
 
 async function handleExportJob(job: Job<StageJobPayload>): Promise<void> {
-  const { campaignId, exportId } = job.data;
+  const { campaignId, exportId, exportFilters } = job.data;
   if (!exportId) {
     throw new Error('exportId is required for EXPORT job');
   }
@@ -727,6 +745,8 @@ async function handleExportJob(job: Job<StageJobPayload>): Promise<void> {
       'Industry',
       'Employee Count',
       'Location',
+      'Status',
+      'Drop Reason',
       'Company Fit',
       'Company Fit Reason',
       'Title Fit',
@@ -747,7 +767,12 @@ async function handleExportJob(job: Job<StageJobPayload>): Promise<void> {
 
   try {
     while (true) {
-      const batch = await leadRepository.findQualifiedBatchForExport(campaignId, cursor, pageSize);
+      const batch = await leadRepository.findQualifiedBatchForExport(
+        campaignId,
+        cursor,
+        pageSize,
+        exportFilters,
+      );
       if (batch.length === 0) break;
 
       for (const lead of batch) {
@@ -759,6 +784,8 @@ async function handleExportJob(job: Job<StageJobPayload>): Promise<void> {
           lead.industry ?? '',
           lead.employeeCount ?? '',
           lead.location ?? '',
+          lead.processingStatus,
+          lead.dropReason ?? '',
           lead.companyFitDecision ?? '',
           lead.companyFitReason ?? '',
           lead.titleFitDecision ?? '',
@@ -795,11 +822,14 @@ async function handleExportJob(job: Job<StageJobPayload>): Promise<void> {
     expiresAt,
   });
 
+  const filterLabel = exportFilters?.status && exportFilters.status !== 'QUALIFIED'
+    ? exportFilters.status.toLowerCase().replace(/_/g, ' ')
+    : 'qualified';
   await campaignRepository.logEvent({
     campaignId,
     stage: 'EXPORT',
     eventType: 'EXPORT_READY',
-    message: `Generated CSV export with ${totalRows} qualified leads`,
+    message: `Generated CSV export with ${totalRows} ${filterLabel} leads`,
   });
 }
 

@@ -406,7 +406,11 @@ export class CampaignService {
     return leadRepository.listLeads(filters);
   }
 
-  async requestExport(campaignId: string, organizationId: string) {
+  async requestExport(
+    campaignId: string,
+    organizationId: string,
+    filters?: { status?: LeadListFilters['status']; search?: string },
+  ) {
     await this.getCampaign(campaignId, organizationId);
     const exportRecord = await exportRepository.create(campaignId);
 
@@ -416,6 +420,10 @@ export class CampaignService {
         stage: 'EXPORT',
         batchNumber: 1,
         exportId: exportRecord.id,
+        exportFilters: {
+          status: filters?.status ?? 'QUALIFIED',
+          ...(filters?.search ? { search: filters.search } : {}),
+        },
       },
       exportRecord.id,
     );

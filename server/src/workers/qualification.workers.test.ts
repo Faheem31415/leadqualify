@@ -44,6 +44,8 @@ describe('Import batch idempotency & crash recovery', () => {
       malformedEmailCount: 0,
       duplicateEmailCount: 1,
       csvParseErrorCount: 0,
+      personalEmailDropCount: 0,
+      domainMismatchDropCount: 0,
       remainingCount: 1,
     };
     persistImportBatchMock.mockResolvedValueOnce(expectedStats);
@@ -94,6 +96,77 @@ describe('Import batch idempotency & crash recovery', () => {
         expect.objectContaining({ sourceRowNumber: 2, normalizedEmail: 'alice@acme.com' }),
       ]),
       '2',
+    );
+  });
+
+  it('drops personal emails and domain mismatches during import preprocessing before LLM stages', async () => {
+    persistImportBatchMock.mockResolvedValueOnce({
+      totalRows: 3,
+      blankEmailCount: 0,
+      malformedEmailCount: 0,
+      duplicateEmailCount: 0,
+      csvParseErrorCount: 0,
+      personalEmailDropCount: 1,
+      domainMismatchDropCount: 1,
+      remainingCount: 1,
+    });
+
+    const rows: ParsedLeadRow[] = [
+      {
+        sourceRowNumber: 1,
+        rawData: {},
+        firstName: 'Alice',
+        lastName: 'One',
+        email: 'alice@gmail.com',
+        companyName: 'Acme',
+        companyDomain: 'acme.com',
+        jobTitle: 'VP Sales',
+        companyDescription: null,
+        industry: 'SaaS',
+        employeeCount: '100',
+        location: 'US',
+      },
+      {
+        sourceRowNumber: 2,
+        rawData: {},
+        firstName: 'Bob',
+        lastName: 'Two',
+        email: 'bob@otherco.com',
+        companyName: 'Acme',
+        companyDomain: 'acme.com',
+        jobTitle: 'CTO',
+        companyDescription: null,
+        industry: 'SaaS',
+        employeeCount: '100',
+        location: 'US',
+      },
+      {
+        sourceRowNumber: 3,
+        rawData: {},
+        firstName: 'Carol',
+        lastName: 'Three',
+        email: 'carol@acme.com',
+        companyName: 'Acme',
+        companyDomain: 'acme.com',
+        jobTitle: 'CMO',
+        companyDescription: null,
+        industry: 'SaaS',
+        employeeCount: '100',
+        location: 'US',
+      },
+    ];
+
+    await processImportBatchRows('camp_pre_1', rows, { batchNumber: 1, cursor: '3' });
+
+    expect(persistImportBatchMock).toHaveBeenCalledWith(
+      'camp_pre_1',
+      1,
+      [
+        expect.objectContaining({ sourceRowNumber: 1, processingStatus: 'DROPPED', dropReason: 'PERSONAL_EMAIL' }),
+        expect.objectContaining({ sourceRowNumber: 2, processingStatus: 'DROPPED', dropReason: 'DOMAIN_MISMATCH' }),
+        expect.objectContaining({ sourceRowNumber: 3, processingStatus: 'PREPROCESSED', dropReason: null }),
+      ],
+      '3',
     );
   });
 });

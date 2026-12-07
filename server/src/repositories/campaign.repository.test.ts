@@ -116,6 +116,8 @@ describe('replay-safe campaign stage and import batches', () => {
       malformedEmailCount: 1,
       duplicateEmailCount: 2,
       csvParseErrorCount: 1,
+      personalEmailDropCount: 0,
+      domainMismatchDropCount: 0,
       remainingCount: 1,
     });
     const inserted = tx.lead.createMany.mock.calls[0]?.[0].data;

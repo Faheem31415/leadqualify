@@ -8,6 +8,7 @@ import { CampaignDashboardPage } from '@/pages/CampaignDashboardPage';
 import { CampaignProcessingPage } from '@/pages/CampaignProcessingPage';
 import { CreateCampaignPage } from '@/pages/CreateCampaignPage';
 import { QualifiedLeadsPage } from '@/pages/QualifiedLeadsPage';
+import { SettingsPage } from '@/pages/SettingsPage';
 import {
   authApi,
   clearAccessToken,
@@ -26,6 +27,7 @@ export function AppRouter() {
   authRequiredRef.current = authRequired;
   const campaignsActive =
     location.pathname === '/' || location.pathname.startsWith('/campaigns');
+  const settingsActive = location.pathname === '/settings';
 
   useEffect(() => {
     let active = true;
@@ -130,14 +132,18 @@ export function AppRouter() {
             <LayoutGrid className="h-4 w-4" aria-hidden="true" />
             Campaigns
           </Link>
-          <div
-            aria-disabled="true"
-            title="Settings are not available yet"
-            className="flex cursor-not-allowed items-center gap-2.5 rounded-lg px-3 py-2 text-sm font-medium text-slate-400"
+          <Link
+            to="/settings"
+            aria-current={settingsActive ? 'page' : undefined}
+            className={`flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm font-medium transition-colors ${
+              settingsActive
+                ? 'bg-blue-50 text-blue-700'
+                : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
+            }`}
           >
             <Settings className="h-4 w-4" aria-hidden="true" />
             Settings
-          </div>
+          </Link>
         </nav>
 
         <div className="border-t border-slate-100 p-3">
@@ -205,6 +211,15 @@ export function AppRouter() {
           >
             Create campaign
           </Link>
+          <Link
+            to="/settings"
+            aria-current={settingsActive ? 'page' : undefined}
+            className={`rounded-md px-3 py-1.5 text-sm font-medium ${
+              settingsActive ? 'bg-blue-50 text-blue-700' : 'text-slate-600'
+            }`}
+          >
+            Settings
+          </Link>
         </nav>
 
         <main className="mx-auto w-full max-w-7xl px-4 py-6 sm:px-6 lg:px-8">
@@ -213,6 +228,7 @@ export function AppRouter() {
             <Route path="/campaigns/new" element={<CreateCampaignPage />} />
             <Route path="/campaigns/:campaignId" element={<CampaignProcessingPage />} />
             <Route path="/campaigns/:campaignId/results" element={<QualifiedLeadsPage />} />
+            <Route path="/settings" element={<SettingsPage user={user} onSignOut={handleSignOut} />} />
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>
         </main>

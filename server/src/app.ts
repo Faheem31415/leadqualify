@@ -11,6 +11,7 @@ import { errorHandler } from './middleware/errorHandler.js';
 import { rateLimitMiddleware, requestIdMiddleware } from './middleware/security.js';
 import { authRouter } from './routes/auth.routes.js';
 import { campaignRouter } from './routes/campaign.routes.js';
+import { settingsRouter } from './routes/settings.routes.js';
 
 export function createApp() {
   const app = express();
@@ -64,6 +65,7 @@ export function createApp() {
   app.use('/api/auth', rateLimitMiddleware, authRouter);
   app.use('/api', rateLimitMiddleware, authMiddleware);
   app.use('/api/campaigns', campaignRouter);
+  app.use('/api/settings', settingsRouter);
 
   app.use(errorHandler);
 

@@ -7,6 +7,7 @@ import {
   listCampaignsQuerySchema,
   listLeadsQuerySchema,
   presignUploadBodySchema,
+  requestExportBodySchema,
   startImportBodySchema,
   updateCampaignBodySchema,
   updatePromptsBodySchema,
@@ -112,7 +113,7 @@ campaignRouter.get(
 
 campaignRouter.post(
   '/:campaignId/exports',
-  validateRequest({ params: campaignIdParamsSchema }),
+  validateRequest({ params: campaignIdParamsSchema, body: requestExportBodySchema }),
   asyncHandler((req, res) => campaignController.requestExport(req, res)),
 );
 

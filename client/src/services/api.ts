@@ -322,13 +322,89 @@ export const campaignApi = {
     }>(`/campaigns/${campaignId}/leads?${qs.toString()}`);
   },
 
-  requestExport: async (campaignId: string) => {
+  requestExport: async (
+    campaignId: string,
+    filters?: { status?: string; search?: string },
+  ) => {
     return requestJson<{ data: ExportRecord }>(`/campaigns/${campaignId}/exports`, {
       method: 'POST',
+      body: JSON.stringify({
+        status: filters?.status || 'QUALIFIED',
+        ...(filters?.search ? { search: filters.search } : {}),
+      }),
     });
   },
 
   listExports: async (campaignId: string) => {
     return requestJson<{ data: ExportRecord[] }>(`/campaigns/${campaignId}/exports`);
   },
+};
+
+export type ProviderStatusState =
+  | 'healthy'
+  | 'cooldown'
+  | 'exhausted'
+  | 'disabled'
+  | 'idle'
+  | 'unconfigured';
+
+export interface LlmProviderStatus {
+  id: string;
+  configured: boolean;
+  model: string;
+  endpointHost: string;
+  rpm: number;
+  tpm: number;
+  maxConcurrency: number;
+  contextTokens: number;
+  status: ProviderStatusState;
+  cooldownUntil: number;
+  cooldownRemainingSeconds: number;
+  lastError: string | null;
+  lastStatusCode: number | null;
+  lastSuccessAt: number | null;
+  lastLatencyMs: number | null;
+  successCount: number;
+  errorCount: number;
+}
+
+export interface LlmSettingsOverview {
+  providerMode: 'openai' | 'multi' | 'mock';
+  failoverOrder: string[];
+  workerSettings: {
+    workerConcurrencyLlm: number;
+    batchSizeLlm: number;
+    llmPageSize: number;
+    llmChunkConcurrency: number;
+    llmTimeoutMs: number;
+    llmProviderCooldownMs: number;
+    batchSizeImport: number;
+    batchSizePostProcess: number;
+  };
+  providers: LlmProviderStatus[];
+}
+
+export const settingsApi = {
+  getLlmOverview: async () =>
+    requestJson<{ data: LlmSettingsOverview }>('/settings/llm'),
+
+  testProvider: async (providerId: string) =>
+    requestJson<{
+      data: {
+        providerId: string;
+        ok: boolean;
+        statusCode: number | null;
+        latencyMs: number;
+        error: string | null;
+      };
+    }>('/settings/llm/test', {
+      method: 'POST',
+      body: JSON.stringify({ providerId }),
+    }),
+
+  resetCooldowns: async (providerId?: string) =>
+    requestJson<{ data: { cleared: boolean } }>('/settings/llm/reset', {
+      method: 'POST',
+      body: JSON.stringify(providerId ? { providerId } : {}),
+    }),
 };

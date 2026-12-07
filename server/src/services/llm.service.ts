@@ -1,5 +1,11 @@
 import { env } from '../lib/env.js';
 import { logger } from '../lib/logger.js';
+import {
+  clearProviderTelemetry,
+  getAllProviderTelemetry,
+  recordProviderFailure,
+  recordProviderSuccess,
+} from './llmStatus.js';
 import type {
   CompanyFitLeadInput,
   FitDecisionResult,
@@ -69,6 +75,95 @@ type LlmProviderConfig = {
 const PROVIDER_QUOTA_WINDOW_MS = 60_000;
 
 const defaultProviderOrder: ProviderId[] = ['groq', 'gemini', 'nvidia', 'cloudflare'];
+
+export function getAllProviderSlots(): Array<Omit<LlmProviderConfig, 'apiKey'> & { configured: boolean }> {
+  if (env.LLM_PROVIDER === 'openai') {
+    return [{
+      id: 'openai-compatible',
+      configured: Boolean(env.LLM_API_KEY),
+      baseUrl: env.LLM_BASE_URL,
+      model: env.LLM_MODEL,
+      rpm: env.LLM_RATE_LIMIT_MAX,
+      tpm: 1000000,
+      maxConcurrency: env.WORKER_CONCURRENCY_LLM,
+      contextTokens: 128000,
+    }];
+  }
+
+  const legacyGroq = env.LLM_BASE_URL.toLowerCase().includes('groq.com');
+  const slots: Array<{ id: Exclude<ProviderId, 'openai-compatible'>; config: Omit<LlmProviderConfig, 'id'> }> = [
+    {
+      id: 'groq',
+      config: {
+        apiKey: env.LLM_GROQ_API_KEY || (legacyGroq ? env.LLM_API_KEY : ''),
+        baseUrl: env.LLM_GROQ_BASE_URL || (legacyGroq ? env.LLM_BASE_URL : 'https://api.groq.com/openai/v1'),
+        model: env.LLM_GROQ_MODEL || (legacyGroq ? env.LLM_MODEL : 'openai/gpt-oss-120b'),
+        rpm: env.LLM_GROQ_RPM,
+        tpm: env.LLM_GROQ_TPM,
+        maxConcurrency: env.LLM_GROQ_MAX_CONCURRENCY,
+        contextTokens: env.LLM_GROQ_CONTEXT_TOKENS,
+      },
+    },
+    {
+      id: 'gemini',
+      config: {
+        apiKey: env.LLM_GEMINI_API_KEY,
+        baseUrl: env.LLM_GEMINI_BASE_URL,
+        model: env.LLM_GEMINI_MODEL,
+        rpm: env.LLM_GEMINI_RPM,
+        tpm: env.LLM_GEMINI_TPM,
+        maxConcurrency: env.LLM_GEMINI_MAX_CONCURRENCY,
+        contextTokens: env.LLM_GEMINI_CONTEXT_TOKENS,
+      },
+    },
+    {
+      id: 'nvidia',
+      config: {
+        apiKey: env.LLM_NVIDIA_API_KEY,
+        baseUrl: env.LLM_NVIDIA_BASE_URL,
+        model: env.LLM_NVIDIA_MODEL,
+        rpm: env.LLM_NVIDIA_RPM,
+        tpm: env.LLM_NVIDIA_TPM,
+        maxConcurrency: env.LLM_NVIDIA_MAX_CONCURRENCY,
+        contextTokens: env.LLM_NVIDIA_CONTEXT_TOKENS,
+      },
+    },
+    {
+      id: 'cloudflare',
+      config: {
+        apiKey: env.LLM_CLOUDFLARE_API_KEY,
+        baseUrl: env.LLM_CLOUDFLARE_BASE_URL,
+        model: env.LLM_CLOUDFLARE_MODEL,
+        rpm: env.LLM_CLOUDFLARE_RPM,
+        tpm: env.LLM_CLOUDFLARE_TPM,
+        maxConcurrency: env.LLM_CLOUDFLARE_MAX_CONCURRENCY,
+        contextTokens: env.LLM_CLOUDFLARE_CONTEXT_TOKENS,
+      },
+    },
+  ];
+
+  const order = env.LLM_PROVIDER_ORDER.trim()
+    ? env.LLM_PROVIDER_ORDER.split(',').map((p) => p.trim().toLowerCase())
+    : defaultProviderOrder;
+  const orderedIds = [
+    ...order.filter((id) => defaultProviderOrder.includes(id as ProviderId)),
+    ...defaultProviderOrder.filter((id) => !order.includes(id)),
+  ];
+
+  return orderedIds.map((id) => {
+    const slot = slots.find((s) => s.id === id)!;
+    return {
+      id: slot.id,
+      configured: Boolean(slot.config.apiKey && slot.config.baseUrl && slot.config.model),
+      baseUrl: slot.config.baseUrl,
+      model: slot.config.model,
+      rpm: slot.config.rpm,
+      tpm: slot.config.tpm,
+      maxConcurrency: slot.config.maxConcurrency,
+      contextTokens: slot.config.contextTokens,
+    };
+  });
+}
 
 function getProviderConfigs(): LlmProviderConfig[] {
   if (env.LLM_PROVIDER === 'openai') {
@@ -469,9 +564,18 @@ export class OpenAiCompatibleLlmService implements LlmService {
               isRateLimitMessage(errorText)
             ) {
               const delayMs = parseRetryAfterMs(response.headers, errorText);
-              this.cooldownUntil.set(provider.id, Date.now() + delayMs);
+              const until = Date.now() + delayMs;
+              this.cooldownUntil.set(provider.id, until);
               transientFailureCount += 1;
               this.adaptFailure();
+              const isExhausted = response.status === 429 || isRateLimitMessage(errorText);
+              void recordProviderFailure({
+                providerId: provider.id,
+                status: isExhausted ? 'exhausted' : 'cooldown',
+                cooldownUntil: until,
+                error: `HTTP ${response.status}: ${errorText.slice(0, 180)}`,
+                statusCode: response.status,
+              });
               logger.warn({ operationName, provider: provider.id, status: response.status, delayMs }, 'LLM provider limited or temporarily unavailable; trying fallback');
               continue;
             }
@@ -479,6 +583,12 @@ export class OpenAiCompatibleLlmService implements LlmService {
             const reason = `HTTP ${response.status}`;
             this.disabledProviders.set(provider.id, reason);
             permanentFailures.push(`${provider.id}: ${reason}`);
+            void recordProviderFailure({
+              providerId: provider.id,
+              status: 'disabled',
+              error: `${reason}: ${errorText.slice(0, 180)}`,
+              statusCode: response.status,
+            });
             logger.error({ operationName, provider: provider.id, status: response.status }, 'LLM provider rejected its configuration or request');
             continue;
           }
@@ -513,6 +623,7 @@ export class OpenAiCompatibleLlmService implements LlmService {
 
           const durationMs = Date.now() - startTime;
           this.adaptSuccess(durationMs);
+          void recordProviderSuccess(provider.id, durationMs);
           logger.debug({ operationName, provider: provider.id, model: provider.model, durationMs }, 'LLM request completed');
           return parsed;
         } catch (err) {
@@ -521,9 +632,16 @@ export class OpenAiCompatibleLlmService implements LlmService {
           }
           const reason = err instanceof Error ? err.message : 'unknown provider error';
           const delayMs = env.NODE_ENV === 'test' ? 10 : 5000;
-          this.cooldownUntil.set(provider.id, Date.now() + delayMs);
+          const until = Date.now() + delayMs;
+          this.cooldownUntil.set(provider.id, until);
           transientFailureCount += 1;
           this.adaptFailure();
+          void recordProviderFailure({
+            providerId: provider.id,
+            status: 'cooldown',
+            cooldownUntil: until,
+            error: reason,
+          });
           logger.warn({ operationName, provider: provider.id, error: reason, delayMs }, 'LLM provider request failed; trying fallback');
         } finally {
           const active = this.activeConcurrency.get(provider.id) ?? 1;
@@ -914,3 +1032,162 @@ export function createLlmService(): LlmService {
 }
 
 export const llmService: LlmService = createLlmService();
+
+export async function getLlmSettingsOverview() {
+  const slots = getAllProviderSlots();
+  const telemetry = await getAllProviderTelemetry();
+  const now = Date.now();
+
+  const providers = slots.map((slot) => {
+    const t = telemetry[slot.id];
+    const cooldownUntil = t?.cooldownUntil ?? 0;
+    const remainingSeconds = cooldownUntil > now ? Math.ceil((cooldownUntil - now) / 1000) : 0;
+
+    let status: 'healthy' | 'cooldown' | 'exhausted' | 'disabled' | 'idle' | 'unconfigured';
+    if (!slot.configured) {
+      status = 'unconfigured';
+    } else if (!t) {
+      status = 'idle';
+    } else if ((t.status === 'exhausted' || t.status === 'cooldown') && remainingSeconds <= 0) {
+      status = 'idle';
+    } else {
+      status = t.status;
+    }
+
+    let endpointHost = '';
+    try {
+      endpointHost = slot.baseUrl ? new URL(slot.baseUrl).host : '';
+    } catch {
+      endpointHost = slot.baseUrl;
+    }
+
+    return {
+      id: slot.id,
+      configured: slot.configured,
+      model: slot.model,
+      endpointHost,
+      rpm: slot.rpm,
+      tpm: slot.tpm,
+      maxConcurrency: slot.maxConcurrency,
+      contextTokens: slot.contextTokens,
+      status,
+      cooldownUntil,
+      cooldownRemainingSeconds: remainingSeconds,
+      lastError: remainingSeconds > 0 || status === 'disabled' ? (t?.lastError ?? null) : null,
+      lastStatusCode: t?.lastStatusCode ?? null,
+      lastSuccessAt: t?.lastSuccessAt ?? null,
+      lastLatencyMs: t?.lastLatencyMs ?? null,
+      successCount: t?.successCount ?? 0,
+      errorCount: t?.errorCount ?? 0,
+    };
+  });
+
+  return {
+    providerMode: env.LLM_PROVIDER,
+    failoverOrder: providers.filter((p) => p.configured).map((p) => p.id),
+    workerSettings: {
+      workerConcurrencyLlm: env.WORKER_CONCURRENCY_LLM,
+      batchSizeLlm: env.BATCH_SIZE_LLM,
+      llmPageSize: env.LLM_PAGE_SIZE,
+      llmChunkConcurrency: env.LLM_CHUNK_CONCURRENCY,
+      llmTimeoutMs: env.LLM_TIMEOUT_MS,
+      llmProviderCooldownMs: env.LLM_PROVIDER_COOLDOWN_MS,
+      batchSizeImport: env.BATCH_SIZE_IMPORT,
+      batchSizePostProcess: env.BATCH_SIZE_POST_PROCESS,
+    },
+    providers,
+  };
+}
+
+export async function testConfiguredProvider(providerId: string): Promise<{
+  providerId: string;
+  ok: boolean;
+  statusCode: number | null;
+  latencyMs: number;
+  error: string | null;
+}> {
+  const configs = getProviderConfigs();
+  const provider = configs.find((p) => p.id === providerId);
+  if (!provider) {
+    return {
+      providerId,
+      ok: false,
+      statusCode: null,
+      latencyMs: 0,
+      error: 'Provider is not configured (missing API key or base URL)',
+    };
+  }
+
+  const startTime = Date.now();
+  try {
+    const response = await fetch(`${provider.baseUrl.replace(/\/+$/, '')}/chat/completions`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${provider.apiKey}`,
+      },
+      body: JSON.stringify({
+        model: provider.model,
+        temperature: 0,
+        max_tokens: 8,
+        messages: [{ role: 'user', content: 'Reply with OK' }],
+      }),
+      signal: AbortSignal.timeout(Math.min(env.LLM_TIMEOUT_MS, 15000)),
+    });
+
+    const latencyMs = Date.now() - startTime;
+    if (response.ok) {
+      await recordProviderSuccess(provider.id, latencyMs);
+      return {
+        providerId: provider.id,
+        ok: true,
+        statusCode: response.status,
+        latencyMs,
+        error: null,
+      };
+    }
+
+    const errorText = await response.text().catch(() => '');
+    const delayMs = parseRetryAfterMs(response.headers, errorText);
+    const isExhausted = response.status === 429 || isRateLimitMessage(errorText);
+    const status = response.status >= 400 && response.status < 500 && !isExhausted && response.status !== 408
+      ? 'disabled'
+      : isExhausted
+        ? 'exhausted'
+        : 'cooldown';
+
+    await recordProviderFailure({
+      providerId: provider.id,
+      status,
+      cooldownUntil: status === 'disabled' ? 0 : Date.now() + delayMs,
+      error: `HTTP ${response.status}: ${errorText.slice(0, 180)}`,
+      statusCode: response.status,
+    });
+
+    return {
+      providerId: provider.id,
+      ok: false,
+      statusCode: response.status,
+      latencyMs,
+      error: `HTTP ${response.status}: ${errorText.slice(0, 180)}`,
+    };
+  } catch (err) {
+    const latencyMs = Date.now() - startTime;
+    const message = err instanceof Error ? err.message : 'Network or timeout error';
+    await recordProviderFailure({
+      providerId: provider.id,
+      status: 'cooldown',
+      cooldownUntil: Date.now() + env.LLM_PROVIDER_COOLDOWN_MS,
+      error: message,
+    });
+    return {
+      providerId: provider.id,
+      ok: false,
+      statusCode: null,
+      latencyMs,
+      error: message,
+    };
+  }
+}
+
+export { clearProviderTelemetry };

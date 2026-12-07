@@ -175,9 +175,14 @@ export class CampaignController {
 
   async requestExport(req: Request, res: Response): Promise<void> {
     const { organizationId } = getAuthContext(req);
+    const { status, search } = (req.body ?? {}) as {
+      status?: never;
+      search?: string;
+    };
     const exportRecord = await campaignService.requestExport(
       String(req.params.campaignId),
       organizationId,
+      { status, search },
     );
     res.status(202).json({ data: exportRecord });
   }

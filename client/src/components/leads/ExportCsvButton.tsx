@@ -3,7 +3,25 @@ import { Download, Loader2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { campaignApi } from '@/services/api';
 
-export function ExportCsvButton({ campaignId }: { campaignId: string }) {
+const EXPORT_LABELS: Record<string, string> = {
+  QUALIFIED: 'Export Qualified CSV',
+  ALL: 'Export All Leads CSV',
+  DROPPED: 'Export Dropped CSV',
+  COMPANY_FIT_PASSED: 'Export Company Fit Passed CSV',
+  COMPANY_FIT_REJECTED: 'Export Company Fit Rejected CSV',
+  TITLE_FIT_PASSED: 'Export Title Fit Passed CSV',
+  TITLE_FIT_REJECTED: 'Export Title Fit Rejected CSV',
+};
+
+export function ExportCsvButton({
+  campaignId,
+  statusFilter = 'QUALIFIED',
+  search,
+}: {
+  campaignId: string;
+  statusFilter?: string;
+  search?: string;
+}) {
   const exportsQuery = useQuery({
     queryKey: ['campaign-exports', campaignId],
     queryFn: () => campaignApi.listExports(campaignId),
@@ -15,7 +33,11 @@ export function ExportCsvButton({ campaignId }: { campaignId: string }) {
   });
 
   const exportMutation = useMutation({
-    mutationFn: () => campaignApi.requestExport(campaignId),
+    mutationFn: () =>
+      campaignApi.requestExport(campaignId, {
+        status: statusFilter,
+        search: search || undefined,
+      }),
     onSuccess: () => {
       void exportsQuery.refetch();
     },
@@ -26,6 +48,7 @@ export function ExportCsvButton({ campaignId }: { campaignId: string }) {
     exportMutation.isPending ||
     latestExport?.status === 'queued' ||
     latestExport?.status === 'generating';
+  const buttonLabel = EXPORT_LABELS[statusFilter] ?? 'Export Filtered CSV';
 
   return (
     <div className="flex flex-wrap items-center gap-2">
@@ -39,7 +62,7 @@ export function ExportCsvButton({ campaignId }: { campaignId: string }) {
         ) : (
           <Download className="h-4 w-4" aria-hidden="true" />
         )}
-        {isGenerating ? 'Generating CSV...' : 'Export Qualified CSV'}
+        {isGenerating ? 'Generating CSV...' : buttonLabel}
       </Button>
 
       {latestExport?.status === 'ready' && latestExport.fileUrl && (

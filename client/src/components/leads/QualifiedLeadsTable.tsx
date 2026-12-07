@@ -146,7 +146,11 @@ export function QualifiedLeadsTable({ campaignId }: { campaignId: string }) {
           </select>
         </div>
 
-        <ExportCsvButton campaignId={campaignId} />
+        <ExportCsvButton
+          campaignId={campaignId}
+          statusFilter={statusFilter}
+          search={debouncedSearch}
+        />
       </div>
 
       <div className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">

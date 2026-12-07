@@ -53,6 +53,8 @@ type ImportBatchStats = {
   malformedEmailCount: number;
   duplicateEmailCount: number;
   csvParseErrorCount: number;
+  personalEmailDropCount: number;
+  domainMismatchDropCount: number;
   remainingCount: number;
 };
 
@@ -376,6 +378,8 @@ export class CampaignRepository {
                 malformedEmailCount: 0,
                 duplicateEmailCount: 0,
                 csvParseErrorCount: 0,
+                personalEmailDropCount: 0,
+                domainMismatchDropCount: 0,
                 remainingCount: 0,
               };
             }
@@ -436,6 +440,8 @@ export class CampaignRepository {
               malformedEmailCount: classifiedLeads.filter((lead) => lead.dropReason === 'INVALID_EMAIL').length,
               duplicateEmailCount,
               csvParseErrorCount: classifiedLeads.filter((lead) => lead.dropReason === 'CSV_PARSE_ERROR').length,
+              personalEmailDropCount: classifiedLeads.filter((lead) => lead.dropReason === 'PERSONAL_EMAIL').length,
+              domainMismatchDropCount: classifiedLeads.filter((lead) => lead.dropReason === 'DOMAIN_MISMATCH').length,
               remainingCount: classifiedLeads.filter((lead) => lead.processingStatus === 'PREPROCESSED').length,
             };
             const increments = {
@@ -444,6 +450,8 @@ export class CampaignRepository {
               malformedEmailCount: stats.malformedEmailCount,
               duplicateEmailCount: stats.duplicateEmailCount,
               csvParseErrorCount: stats.csvParseErrorCount,
+              personalEmailDropCount: stats.personalEmailDropCount,
+              domainMismatchDropCount: stats.domainMismatchDropCount,
               remainingAfterPreprocessing: stats.remainingCount,
             };
             const data: Prisma.CampaignUpdateInput = { currentStage: 'IMPORT', currentBatch: batchNumber };

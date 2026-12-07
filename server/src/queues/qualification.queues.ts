@@ -13,6 +13,18 @@ export interface StageJobPayload {
    */
   leadIds?: string[];
   exportId?: string;
+  exportFilters?: {
+    status?:
+      | 'ALL'
+      | 'QUALIFIED'
+      | 'DROPPED'
+      | 'COMPANY_FIT_PASSED'
+      | 'COMPANY_FIT_REJECTED'
+      | 'TITLE_FIT_PASSED'
+      | 'TITLE_FIT_REJECTED'
+      | 'PREPROCESSED';
+    search?: string;
+  };
 }
 
 const connection = createRedisConnection('queues');

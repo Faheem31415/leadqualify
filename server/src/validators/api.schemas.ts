@@ -82,23 +82,30 @@ export const updatePromptsBodySchema = z.object({
   titleFitPrompt: z.string().trim().min(20, 'Title-fit prompt must be at least 20 characters'),
 });
 
+export const leadStatusFilterSchema = z.enum([
+  'ALL',
+  'QUALIFIED',
+  'DROPPED',
+  'COMPANY_FIT_PASSED',
+  'COMPANY_FIT_REJECTED',
+  'TITLE_FIT_PASSED',
+  'TITLE_FIT_REJECTED',
+  'PREPROCESSED',
+]);
+
+export const requestExportBodySchema = z
+  .object({
+    status: leadStatusFilterSchema.default('QUALIFIED'),
+    search: z.string().trim().optional(),
+  })
+  .default({ status: 'QUALIFIED' });
+
 export const listLeadsQuerySchema = z.object({
   cursor: z.string().optional(),
   limit: z.coerce.number().int().min(1).max(100).default(50),
   search: z.string().trim().optional(),
   includeTotal: z.enum(['true', 'false']).default('true').transform((value) => value === 'true'),
-  status: z
-    .enum([
-      'ALL',
-      'QUALIFIED',
-      'DROPPED',
-      'COMPANY_FIT_PASSED',
-      'COMPANY_FIT_REJECTED',
-      'TITLE_FIT_PASSED',
-      'TITLE_FIT_REJECTED',
-      'PREPROCESSED',
-    ])
-    .default('ALL'),
+  status: leadStatusFilterSchema.default('ALL'),
   sort: z
     .enum([
       'createdAt_desc',

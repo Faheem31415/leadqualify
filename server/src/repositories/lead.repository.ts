@@ -270,11 +270,11 @@ export class LeadRepository {
     );
   }
 
-  async listLeads(filters: LeadListFilters): Promise<{
-    items: Lead[];
-    nextCursor: string | null;
-    totalMatching: number | null;
-  }> {
+  private buildLeadWhere(filters: {
+    campaignId: string;
+    status?: LeadListFilters['status'];
+    search?: string;
+  }): Prisma.LeadWhereInput {
     const where: Prisma.LeadWhereInput = {
       campaignId: filters.campaignId,
     };
@@ -298,6 +298,16 @@ export class LeadRepository {
         { jobTitle: { contains: filters.search, mode: 'insensitive' } },
       ];
     }
+
+    return where;
+  }
+
+  async listLeads(filters: LeadListFilters): Promise<{
+    items: Lead[];
+    nextCursor: string | null;
+    totalMatching: number | null;
+  }> {
+    const where = this.buildLeadWhere(filters);
 
     const orderBy: Prisma.LeadOrderByWithRelationInput[] = (() => {
       switch (filters.sort) {
@@ -338,13 +348,20 @@ export class LeadRepository {
     campaignId: string,
     afterId: string | null,
     limit: number,
+    filters?: { status?: LeadListFilters['status']; search?: string },
   ) {
+    const status = filters?.status ?? 'QUALIFIED';
+    const where = this.buildLeadWhere({
+      campaignId,
+      status,
+      search: filters?.search,
+    });
+    if (afterId) {
+      where.id = { gt: afterId };
+    }
+
     return prisma.lead.findMany({
-      where: {
-        campaignId,
-        isQualified: true,
-        ...(afterId ? { id: { gt: afterId } } : {}),
-      },
+      where,
       orderBy: { id: 'asc' },
       take: limit,
       select: {
@@ -360,6 +377,8 @@ export class LeadRepository {
         industry: true,
         employeeCount: true,
         location: true,
+        processingStatus: true,
+        dropReason: true,
         companyFitDecision: true,
         companyFitReason: true,
         titleFitDecision: true,
