@@ -149,6 +149,7 @@ model Campaign {
   titleNoFitCount           Int            @default(0)
   personalEmailDropCount    Int            @default(0)
   domainMismatchDropCount   Int            @default(0)
+  postProcessingProcessedCount Int         @default(0)
   finalQualifiedCount       Int            @default(0)
   currentStage              JobStage?
   currentBatch              Int            @default(0)

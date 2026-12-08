@@ -61,6 +61,7 @@ export interface Campaign {
   titleNoFitCount: number;
   personalEmailDropCount: number;
   domainMismatchDropCount: number;
+  postProcessingProcessedCount: number;
   finalQualifiedCount: number;
   currentStage: JobStage | null;
   currentBatch: number;

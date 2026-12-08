@@ -196,6 +196,9 @@ export class CampaignService {
     if (TERMINAL_STATUSES.includes(campaign.status)) {
       throw new ConflictError(`Cannot edit prompts for a ${campaign.status} campaign`);
     }
+    if (campaign.status !== 'AWAITING_PROMPT_REVIEW') {
+      throw new ConflictError('Prompts can only be edited before qualification starts');
+    }
 
     const updated = await campaignRepository.update(campaignId, {
       companyFitPrompt,
@@ -218,7 +221,7 @@ export class CampaignService {
     if (!campaign.companyFitPrompt || !campaign.titleFitPrompt || campaign.promptVersion < 1) {
       throw new ValidationError('Both company-fit and title-fit prompts must be saved before starting qualification');
     }
-    if (campaign.status !== 'AWAITING_PROMPT_REVIEW' && campaign.status !== 'PAUSED') {
+    if (campaign.status !== 'AWAITING_PROMPT_REVIEW') {
       throw new ConflictError(`Cannot start qualification from ${campaign.status} state`);
     }
 
@@ -468,8 +471,7 @@ export class CampaignService {
       }
       case 'POST_PROCESSING': {
         const denom = Math.max(1, c.titleFitCount);
-        const done =
-          c.finalQualifiedCount + c.personalEmailDropCount + c.domainMismatchDropCount;
+        const done = c.postProcessingProcessedCount;
         return Math.min(99, 85 + Math.round((done / denom) * 14));
       }
       case 'COMPLETED':
@@ -508,7 +510,7 @@ export class CampaignService {
     }
     if (c.currentStage === 'POST_PROCESSING') {
       return {
-        processed: c.finalQualifiedCount + c.personalEmailDropCount + c.domainMismatchDropCount,
+        processed: Math.min(c.postProcessingProcessedCount, c.titleFitCount),
         total: c.titleFitCount,
       };
     }

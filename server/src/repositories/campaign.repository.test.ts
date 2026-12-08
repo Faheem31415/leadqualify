@@ -62,6 +62,7 @@ describe('replay-safe campaign stage and import batches', () => {
     transactionMock.mockReset();
   });
 
+
   it('does not update leads or counters when a stage batch is already completed', async () => {
     const tx = makeTransactionClient();
     tx.campaignJob.findUnique.mockResolvedValue({ status: 'COMPLETED' });
@@ -225,6 +226,48 @@ describe('replay-safe campaign stage and import batches', () => {
       companyNoFitCount: { increment: 1 },
     });
     expect(campaignUpdate.data).not.toHaveProperty('companyFitCount');
+  });
+
+  it('counts only newly processed leads for post-processing progress', async () => {
+    const tx = makeTransactionClient();
+    tx.lead.findMany.mockResolvedValueOnce([{ id: 'lead_1' }, { id: 'lead_2' }]);
+    tx.$executeRaw.mockResolvedValueOnce(2);
+    transactionMock.mockImplementation(async (callback: (tx: unknown) => unknown) => callback(tx));
+
+    await campaignRepository.persistStageBatch({
+      campaignId: 'camp_1',
+      stage: 'POST_PROCESSING',
+      batchNumber: 1,
+      cursor: 'lead_2',
+      updates: [
+        {
+          id: 'lead_1',
+          normalizedName: 'Alice',
+          normalizedCompanyName: 'Acme',
+          processingStatus: 'QUALIFIED',
+          dropReason: null,
+          isQualified: true,
+        },
+        {
+          id: 'lead_2',
+          normalizedName: 'Bob',
+          normalizedCompanyName: 'Globex',
+          processingStatus: 'DROPPED',
+          dropReason: 'DOMAIN_MISMATCH',
+          isQualified: false,
+        },
+      ],
+      increments: { finalQualifiedCount: 1, domainMismatchDropCount: 1 },
+    });
+
+    const campaignUpdate = tx.campaign.update.mock.calls[0]?.[0] as {
+      data: Record<string, unknown>;
+    };
+    expect(campaignUpdate.data).toMatchObject({
+      postProcessingProcessedCount: { increment: 2 },
+      finalQualifiedCount: { increment: 1 },
+      domainMismatchDropCount: { increment: 1 },
+    });
   });
 
 });

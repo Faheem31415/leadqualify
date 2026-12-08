@@ -725,9 +725,10 @@ export class OpenAiCompatibleLlmService implements LlmService {
   async generateQualificationPrompts(icpText: string): Promise<GeneratedPromptsResult> {
     const systemPrompt =
       'You are an expert B2B outbound sales strategist. Return strict JSON with keys "companyFitPrompt" and "titleFitPrompt".';
-    const userPrompt = `Based on the following Ideal Customer Profile (ICP), write two detailed evaluation prompts:
-1. "companyFitPrompt": Criteria to evaluate ONLY whether a target company matches the ICP (industry, size, business model, geography, pain points). Do NOT mention job titles, roles, or decision-makers in companyFitPrompt because titles are evaluated in a separate stage.
-2. "titleFitPrompt": Criteria to evaluate whether a contact's job title is a relevant buyer, champion, or decision-maker for this ICP.
+    const userPrompt = `Based only on the following Ideal Customer Profile (ICP), write two concise, specific evaluation prompts:
+1. "companyFitPrompt": Evaluate ONLY company-level ICP criteria. Separate must-have requirements from preferences. Do not add industries, size limits, geographies, business models, pain points, or exclusions that the ICP does not state. Missing company fields are unknown, not evidence of a mismatch; reject only when supplied evidence clearly conflicts with an explicit must-have. Do not mention job titles or decision-makers.
+2. "titleFitPrompt": Evaluate ONLY whether the contact's job title matches buyer functions and seniority explicitly supported by the ICP. Do not invent extra requirements or use company fit to decide title fit.
+Both prompts must be standalone, use only the CSV fields provided to the qualification stage, and require a short reason citing the evidence. Never rely on outside research or assumptions.
 
 ICP Document:
 ${icpText.slice(0, 12000)}`;
@@ -842,7 +843,7 @@ ${icpText.slice(0, 12000)}`;
     });
 
     const systemPrompt = `You are a B2B lead qualification engine. Evaluate ONLY whether each company matches the ICP and company-fit criteria using the company fields provided (companyName, companyDescription, industry, employeeCount, location).
-Do NOT reject a company for missing contact or job-title information — job titles are evaluated separately in the next stage.
+Follow the saved company-fit prompt exactly; do not invent extra requirements or use outside knowledge. Missing company fields are unknown, not evidence of a mismatch. Mark no_fit only when supplied evidence clearly conflicts with an explicit must-have in the saved prompt. Do NOT reject a company for missing contact or job-title information — job titles are evaluated separately in the next stage.
 Return strict JSON: { "results": [{ "leadId": string, "decision": "fit" | "no_fit", "reason": string }] }. Keep reason under 8 words.
 Every leadId in the input MUST appear exactly once in results.`;
 
@@ -920,7 +921,7 @@ Every leadId in the input MUST appear exactly once in results.`;
       };
     });
 
-    const systemPrompt = `You are a B2B lead qualification engine. Evaluate each contact's job title against the ICP and title-fit prompt.
+    const systemPrompt = `You are a B2B lead qualification engine. Evaluate each contact's job title against the ICP and title-fit prompt. Follow the saved title-fit prompt exactly and do not invent extra requirements or use outside knowledge. Judge title fit only from the supplied job title and ICP-relevant buyer function/seniority.
 Return strict JSON: { "results": [{ "leadId": string, "decision": "fit" | "no_fit", "reason": string }] }. Keep reason under 8 words.
 Every leadId in the input MUST appear exactly once in results.`;
 

@@ -21,6 +21,7 @@ export function PromptEditor({
   const [companyFitPrompt, setCompanyFitPrompt] = useState(campaign.companyFitPrompt ?? '');
   const [titleFitPrompt, setTitleFitPrompt] = useState(campaign.titleFitPrompt ?? '');
   const [error, setError] = useState<string | null>(null);
+  const canEdit = campaign.status === 'AWAITING_PROMPT_REVIEW';
 
   useEffect(() => {
     setCompanyFitPrompt(campaign.companyFitPrompt ?? '');
@@ -45,8 +46,9 @@ export function PromptEditor({
           <div>
             <CardTitle>Qualification Prompts (v{campaign.promptVersion})</CardTitle>
             <CardDescription>
-              Review and customize the AI-generated criteria before running LLM qualification. You
-              must save prompts before starting.
+              {canEdit
+                ? 'Review and customize the AI-generated criteria before running LLM qualification. Save prompts before starting.'
+                : 'Prompts are locked after qualification starts so every batch uses the same criteria.'}
             </CardDescription>
           </div>
         </div>
@@ -60,6 +62,7 @@ export function PromptEditor({
             id="company-fit-prompt"
             value={companyFitPrompt}
             onChange={(e) => setCompanyFitPrompt(e.target.value)}
+            readOnly={!canEdit}
             rows={4}
             className="mt-1.5"
           />
@@ -73,6 +76,7 @@ export function PromptEditor({
             id="title-fit-prompt"
             value={titleFitPrompt}
             onChange={(e) => setTitleFitPrompt(e.target.value)}
+            readOnly={!canEdit}
             rows={4}
             className="mt-1.5"
           />
@@ -85,10 +89,12 @@ export function PromptEditor({
         )}
 
         <div className="flex flex-wrap items-center justify-end gap-3 pt-2">
-          <Button variant="outline" onClick={handleSave} disabled={isSaving || isStarting}>
-            <Save className="h-4 w-4" aria-hidden="true" />
-            {isSaving ? 'Saving...' : 'Save Prompts'}
-          </Button>
+          {canEdit && (
+            <Button variant="outline" onClick={handleSave} disabled={isSaving || isStarting}>
+              <Save className="h-4 w-4" aria-hidden="true" />
+              {isSaving ? 'Saving...' : 'Save Prompts'}
+            </Button>
+          )}
           {campaign.status === 'AWAITING_PROMPT_REVIEW' && (
             <Button
               variant="default"

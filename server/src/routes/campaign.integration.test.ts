@@ -81,6 +81,7 @@ vi.mock('../repositories/campaign.repository.js', () => ({
         titleNoFitCount: 0,
         personalEmailDropCount: 0,
         domainMismatchDropCount: 0,
+        postProcessingProcessedCount: 0,
         finalQualifiedCount: 0,
         currentStage: null,
         currentBatch: 0,
@@ -215,11 +216,21 @@ describe('Campaign lifecycle, pause/resume, retry & recovery API integration', (
     const startRes = await request(app).post(`/api/campaigns/${campaignId}/start`);
     expect(startRes.status).toBe(202);
     expect(startRes.body.data.status).toBe('COMPANY_FIT');
+    const promptEditRes = await request(app)
+      .patch(`/api/campaigns/${campaignId}/prompts`)
+      .send({
+        companyFitPrompt: 'Evaluate B2B SaaS companies with 20+ employees in North America.',
+        titleFitPrompt: 'Evaluate VP, Director, or Head of Sales / Revenue Operations.',
+      });
+    expect(promptEditRes.status).toBe(409);
 
     // 8. Pause campaign & simulate batch 4 checkpoint completed
     const pauseRes = await request(app).post(`/api/campaigns/${campaignId}/pause`);
     expect(pauseRes.status).toBe(200);
     expect(pauseRes.body.data.status).toBe('PAUSED');
+    const restartRes = await request(app).post(`/api/campaigns/${campaignId}/start`);
+    expect(restartRes.status).toBe(409);
+    expect(mockCampaigns.get(campaignId)?.status).toBe('PAUSED');
 
     mockCheckpoints.set(`${campaignId}:COMPANY_FIT`, {
       id: 'job_4',
@@ -257,6 +268,30 @@ describe('Campaign lifecycle, pause/resume, retry & recovery API integration', (
     const retryRes = await request(app).post(`/api/campaigns/${campaignId}/retry`);
     expect(retryRes.status).toBe(202);
     expect(retryRes.body.data.status).toBe('TITLE_FIT');
+  });
+
+  it('reports post-processing progress without counting import-time domain drops', async () => {
+    const createRes = await request(app).post('/api/campaigns').send({ name: 'Progress test' });
+    const campaignId = createRes.body.data.id as string;
+    mockCampaigns.set(campaignId, {
+      ...mockCampaigns.get(campaignId)!,
+      status: 'POST_PROCESSING',
+      currentStage: 'POST_PROCESSING',
+      totalImported: 2977,
+      remainingAfterPreprocessing: 2564,
+      titleFitCount: 5,
+      domainMismatchDropCount: 413,
+      postProcessingProcessedCount: 3,
+      finalQualifiedCount: 3,
+    });
+
+    const response = await request(app).get(`/api/campaigns/${campaignId}/progress`);
+
+    expect(response.status).toBe(200);
+    expect(response.body.data).toMatchObject({
+      processedLeads: 3,
+      totalLeadsForStage: 5,
+    });
   });
 
   it('enforces registration, login, JWT auth, and organization-level data isolation', async () => {

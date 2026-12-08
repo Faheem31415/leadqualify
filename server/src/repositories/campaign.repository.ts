@@ -17,6 +17,7 @@ type StageCounters = Partial<{
   titleNoFitCount: number;
   personalEmailDropCount: number;
   domainMismatchDropCount: number;
+  postProcessingProcessedCount: number;
   finalQualifiedCount: number;
 }>;
 
@@ -317,6 +318,7 @@ export class CampaignRepository {
         effectiveIncrements = {
           personalEmailDropCount: updates.filter((update) => update.dropReason === 'PERSONAL_EMAIL').length,
           domainMismatchDropCount: updates.filter((update) => update.dropReason === 'DOMAIN_MISMATCH').length,
+          postProcessingProcessedCount: updates.length,
           finalQualifiedCount: updates.filter((update) => update.isQualified).length,
         };
       }

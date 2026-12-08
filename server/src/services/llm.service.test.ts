@@ -69,10 +69,15 @@ describe('OpenAiCompatibleLlmService retry and validation', () => {
 
     const service = createLlmService();
     const prompts = await service.generateQualificationPrompts('Target B2B SaaS mid-market companies.');
+    const requestBody = JSON.parse(String(fetchMock.mock.calls[1]?.[1]?.body)) as {
+      messages: Array<{ role: string; content: string }>;
+    };
 
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(prompts.companyFitPrompt).toContain('B2B SaaS');
     expect(prompts.titleFitPrompt).toContain('decision-makers');
+    expect(requestBody.messages[1]?.content).toContain('Missing company fields are unknown');
+    expect(requestBody.messages[1]?.content).toContain('Do not add industries');
   });
 
   it('honors a retry delay included in a provider quota error body', async () => {
