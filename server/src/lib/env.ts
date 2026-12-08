@@ -35,7 +35,7 @@ const envSchema = z.object({
   LLM_MODEL: z.string().default('gpt-4o-mini'),
   LLM_BASE_URL: z.string().default('https://api.openai.com/v1'),
   LLM_PROVIDER: z.enum(['openai', 'multi', 'mock']).default('mock'),
-  LLM_PROVIDER_ORDER: z.string().default('groq,gemini,nvidia,cloudflare'),
+  LLM_PROVIDER_ORDER: z.string().default('groq,gemini,nvidia,cloudflare,openrouter'),
   LLM_PROVIDER_COOLDOWN_MS: z.coerce.number().int().min(1000).default(60000),
   LLM_GROQ_API_KEY: z.string().default(''),
   LLM_GROQ_BASE_URL: z.string().default(''),
@@ -46,9 +46,14 @@ const envSchema = z.object({
   LLM_NVIDIA_API_KEY: z.string().default(''),
   LLM_NVIDIA_BASE_URL: z.string().default('https://integrate.api.nvidia.com/v1'),
   LLM_NVIDIA_MODEL: z.string().default('meta/llama-3.1-70b-instruct'),
+  LLM_NVIDIA_EXTRA_BODY: z.string().default(''),
   LLM_CLOUDFLARE_API_KEY: z.string().default(''),
   LLM_CLOUDFLARE_BASE_URL: z.string().default(''),
   LLM_CLOUDFLARE_MODEL: z.string().default('@cf/qwen/qwen3.8-27b'),
+  LLM_OPENROUTER_API_KEY: z.string().default(''),
+  LLM_OPENROUTER_BASE_URL: z.string().default('https://openrouter.ai/api/v1'),
+  LLM_OPENROUTER_MODEL: z.string().default('meta-llama/llama-3.3-70b-instruct:free'),
+  LLM_OPENROUTER_EXTRA_BODY: z.string().default(''),
   WORKER_CONCURRENCY_LLM: z.coerce.number().int().min(1).default(12),
   // Max leads assigned to one queue job. The worker also caps this to BATCH_SIZE_LLM
   // so each successful LLM request can commit its own progress checkpoint.
@@ -75,6 +80,10 @@ const envSchema = z.object({
   LLM_CLOUDFLARE_TPM: z.coerce.number().int().default(100000),
   LLM_CLOUDFLARE_MAX_CONCURRENCY: z.coerce.number().int().default(20),
   LLM_CLOUDFLARE_CONTEXT_TOKENS: z.coerce.number().int().default(32000),
+  LLM_OPENROUTER_RPM: z.coerce.number().int().default(15),
+  LLM_OPENROUTER_TPM: z.coerce.number().int().default(100000),
+  LLM_OPENROUTER_MAX_CONCURRENCY: z.coerce.number().int().default(4),
+  LLM_OPENROUTER_CONTEXT_TOKENS: z.coerce.number().int().default(64000),
   LLM_RATE_LIMIT_MAX: z.coerce.number().int().min(1).default(600),
   LLM_RATE_LIMIT_DURATION_MS: z.coerce.number().int().min(1).default(60000),
   BATCH_SIZE_IMPORT: z.coerce.number().int().min(1).default(2000),
@@ -98,7 +107,8 @@ if (env.NODE_ENV === 'production') {
     (env.LLM_BASE_URL.toLowerCase().includes('groq.com') && env.LLM_API_KEY) ||
     env.LLM_GEMINI_API_KEY ||
     env.LLM_NVIDIA_API_KEY ||
-    env.LLM_CLOUDFLARE_API_KEY,
+    env.LLM_CLOUDFLARE_API_KEY ||
+    env.LLM_OPENROUTER_API_KEY,
   );
   if (
     env.LLM_PROVIDER === 'mock' ||

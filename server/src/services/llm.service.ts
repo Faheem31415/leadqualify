@@ -59,7 +59,7 @@ export class LlmRequestTooLargeError extends Error {
   }
 }
 
-type ProviderId = 'groq' | 'gemini' | 'nvidia' | 'cloudflare' | 'openai-compatible';
+type ProviderId = 'groq' | 'gemini' | 'nvidia' | 'cloudflare' | 'openrouter' | 'openai-compatible';
 
 type LlmProviderConfig = {
   id: ProviderId;
@@ -70,11 +70,12 @@ type LlmProviderConfig = {
   tpm: number;
   maxConcurrency: number;
   contextTokens: number;
+  extraBody?: Record<string, unknown>;
 };
 
 const PROVIDER_QUOTA_WINDOW_MS = 60_000;
 
-const defaultProviderOrder: ProviderId[] = ['groq', 'gemini', 'nvidia', 'cloudflare'];
+const defaultProviderOrder: ProviderId[] = ['groq', 'gemini', 'nvidia', 'cloudflare', 'openrouter'];
 
 export function getAllProviderSlots(): Array<Omit<LlmProviderConfig, 'apiKey'> & { configured: boolean }> {
   if (env.LLM_PROVIDER === 'openai') {
@@ -140,6 +141,18 @@ export function getAllProviderSlots(): Array<Omit<LlmProviderConfig, 'apiKey'> &
         contextTokens: env.LLM_CLOUDFLARE_CONTEXT_TOKENS,
       },
     },
+    {
+      id: 'openrouter',
+      config: {
+        apiKey: env.LLM_OPENROUTER_API_KEY,
+        baseUrl: env.LLM_OPENROUTER_BASE_URL,
+        model: env.LLM_OPENROUTER_MODEL,
+        rpm: env.LLM_OPENROUTER_RPM,
+        tpm: env.LLM_OPENROUTER_TPM,
+        maxConcurrency: env.LLM_OPENROUTER_MAX_CONCURRENCY,
+        contextTokens: env.LLM_OPENROUTER_CONTEXT_TOKENS,
+      },
+    },
   ];
 
   const order = env.LLM_PROVIDER_ORDER.trim()
@@ -163,6 +176,20 @@ export function getAllProviderSlots(): Array<Omit<LlmProviderConfig, 'apiKey'> &
       contextTokens: slot.config.contextTokens,
     };
   });
+}
+
+function parseExtraBody(raw: string): Record<string, unknown> | undefined {
+  if (!raw.trim()) return undefined;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return parsed as Record<string, unknown>;
+    }
+  } catch {
+    // fall through to the warning below
+  }
+  logger.warn('Ignoring invalid LLM_*_EXTRA_BODY value (it must be a JSON object)');
+  return undefined;
 }
 
 function getProviderConfigs(): LlmProviderConfig[] {
@@ -209,6 +236,7 @@ function getProviderConfigs(): LlmProviderConfig[] {
       tpm: env.LLM_NVIDIA_TPM,
       maxConcurrency: env.LLM_NVIDIA_MAX_CONCURRENCY,
       contextTokens: env.LLM_NVIDIA_CONTEXT_TOKENS,
+      extraBody: parseExtraBody(env.LLM_NVIDIA_EXTRA_BODY),
     },
     cloudflare: {
       apiKey: env.LLM_CLOUDFLARE_API_KEY,
@@ -218,6 +246,16 @@ function getProviderConfigs(): LlmProviderConfig[] {
       tpm: env.LLM_CLOUDFLARE_TPM,
       maxConcurrency: env.LLM_CLOUDFLARE_MAX_CONCURRENCY,
       contextTokens: env.LLM_CLOUDFLARE_CONTEXT_TOKENS,
+    },
+    openrouter: {
+      apiKey: env.LLM_OPENROUTER_API_KEY,
+      baseUrl: env.LLM_OPENROUTER_BASE_URL,
+      model: env.LLM_OPENROUTER_MODEL,
+      rpm: env.LLM_OPENROUTER_RPM,
+      tpm: env.LLM_OPENROUTER_TPM,
+      maxConcurrency: env.LLM_OPENROUTER_MAX_CONCURRENCY,
+      contextTokens: env.LLM_OPENROUTER_CONTEXT_TOKENS,
+      extraBody: parseExtraBody(env.LLM_OPENROUTER_EXTRA_BODY),
     },
   };
   const order = env.LLM_PROVIDER_ORDER.trim()
@@ -520,6 +558,8 @@ export class OpenAiCompatibleLlmService implements LlmService {
               model: provider.model,
               temperature: 0.1,
               response_format: { type: 'json_object' },
+              max_tokens: 4096,
+              ...provider.extraBody,
               messages: [
                 { role: 'system', content: systemPrompt },
                 { role: 'user', content: userPrompt },
@@ -594,11 +634,13 @@ export class OpenAiCompatibleLlmService implements LlmService {
           }
 
           let content: string | undefined;
+          let finishReason: string | undefined;
           try {
             const payload = (await response.json()) as {
-              choices?: Array<{ message?: { content?: string } }>;
+              choices?: Array<{ message?: { content?: string }; finish_reason?: string }>;
             };
             content = payload.choices?.[0]?.message?.content;
+            finishReason = payload.choices?.[0]?.finish_reason;
             if (!content) throw new Error('LLM response had no message content');
           } catch {
             this.cooldownUntil.set(provider.id, Date.now() + (env.NODE_ENV === 'test' ? 10 : 5000));
@@ -609,15 +651,21 @@ export class OpenAiCompatibleLlmService implements LlmService {
 
           let parsed: T;
           try {
-            parsed = schema.parse(JSON.parse(content)) as T;
+            parsed = schema.parse(JSON.parse(extractJson(content))) as T;
             options.validate?.(parsed);
           } catch (err) {
             this.cooldownUntil.set(provider.id, Date.now() + (env.NODE_ENV === 'test' ? 10 : 5000));
-            const detail = err instanceof Error && err.message.includes('exactly one valid decision')
-              ? ` (${err.message})`
-              : '';
+            const errMessage = err instanceof Error ? err.message : 'unknown';
+            const detail = finishReason === 'length'
+              ? ' (truncated: finish_reason=length)'
+              : errMessage.includes('exactly one valid decision')
+                ? ` (${errMessage})`
+                : '';
             permanentFailures.push(`${provider.id}: invalid structured output${detail}`);
-            logger.warn({ operationName, provider: provider.id }, 'LLM provider returned invalid structured output; trying fallback');
+            logger.warn(
+              { operationName, provider: provider.id, finishReason, error: errMessage.slice(0, 500), rawPreview: String(content).slice(0, 1500) },
+              'LLM provider returned invalid structured output; trying fallback',
+            );
             continue;
           }
 
@@ -1191,3 +1239,12 @@ export async function testConfiguredProvider(providerId: string): Promise<{
 }
 
 export { clearProviderTelemetry };
+function extractJson(raw: string): string {
+  let s = raw.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+  const fence = s.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  if (fence) s = fence[1]?.trim() ?? s;
+  const first = s.search(/[\[{]/);
+  const last = Math.max(s.lastIndexOf('}'), s.lastIndexOf(']'));
+  if (first !== -1 && last > first) s = s.slice(first, last + 1);
+  return s;
+}

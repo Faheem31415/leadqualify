@@ -376,6 +376,12 @@ async function scheduleLlmBatches(campaignId: string, stage: 'COMPANY_FIT' | 'TI
     message: `Scheduled ${scheduled} ${stage.toLowerCase()} batches of up to ${pageSize} leads`,
     metadata: { scheduledBatches: scheduled, pageSize },
   });
+
+  // advance-on-empty: with no pending leads no batch will complete, so nothing else would advance the campaign
+  if (scheduled === 0) {
+    if (stage === 'COMPANY_FIT') await maybeAdvanceCompanyFit(campaignId);
+    else if (stage === 'TITLE_FIT') await maybeAdvanceTitleFit(campaignId);
+  }
 }
 
 async function maybeAdvanceCompanyFit(campaignId: string): Promise<void> {
